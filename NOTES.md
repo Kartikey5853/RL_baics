@@ -38,3 +38,6 @@ GRPO Trainer (next step)
 - **Handoff for Next Chat (Start at Step 3b):**
   1. Update `gym_env/sandbox.py` (plus `rewards.py` / `tests/test_gym.py`) to support `def test_*()` test suites: write candidate code to `solution.py` in `tmpdir`, prepend `tmpdir` to `sys.path` (required under `python -I`), preload candidate symbols for direct-call tests, and execute each top-level `test_*()` function independently.
   2. Run Data Lab curation: filter out `pytest`/`unittest`/`mock` and non-stdlib rows, validate canonical `solution` in `sandbox.py`, format prompts as `question` + `function_declaration` matching `scripts/02_eval_baseline.py`, decontaminate against `HumanEval+` (and `MBPP+` if used), and filter `k=4` rollouts to ~100–150 Goldilocks tasks (`1/4–3/4` pass band) before Step 4 GRPO.
+- **Push Sync (`main`):**
+  - Committed and pushed `scripts/04_inspect_dataset.py`, `COMMIT_PLAN.md`, `HANDOFF.md`, and `NOTES.md` to `https://github.com/Kartikey5853/RL_baics.git` (`main`).
+  - Note for next chat: `outputs/kodcode_sample_preview.md` has not been generated yet (`scripts/04_inspect_dataset.py` has not been executed yet, and line 39 checks `"g_difficulty"` while the dataset column is `"gpt_difficulty"`).
