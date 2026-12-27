@@ -1,0 +1,22 @@
+# Virtual environments & Python caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Model weights & Hugging Face caches
+models/
+checkpoints/
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Run logs & large artifacts
+outputs/
+wandb/
+logs/
+.env
+.DS_Store
