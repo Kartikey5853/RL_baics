@@ -82,7 +82,7 @@ def prepare_solution(completion: str, task_prompt: str, entry_point: str) -> tup
 
 
 def load_model(model_dir: str, use_4bit: bool, lora_dir: str | None = None):
-    compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token

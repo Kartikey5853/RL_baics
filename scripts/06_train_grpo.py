@@ -123,6 +123,13 @@ def main() -> None:
     parser.add_argument("--steps-per-generation", type=int, default=4, help="Generate 4 rollouts (1 prompt) at a time")
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--num-iterations", type=int, default=1, help="Policy updates per rollout batch")
+    parser.add_argument("--loss-type", choices=["dapo", "dr_grpo", "grpo"], default="dapo")
+    parser.add_argument("--scale-rewards", choices=["group", "batch", "none"], default="group")
+    parser.add_argument("--max-baseline-pass-rate", type=float, default=1.0, help="Filter tasks with baseline pass rate <= X")
+    parser.add_argument("--no-4bit", action="store_true", help="Train LoRA over fp16/bf16 base (faster on 15GB T4 for 1.5B)")
+    parser.add_argument("--run-name", default="", help="Optional custom output/metrics prefix")
+    parser.add_argument("--resume-from-checkpoint", default=None)
     parser.add_argument("--save-steps", type=int, default=20)
     parser.add_argument("--smoke", action="store_true", help="Run only 2 optimizer steps to verify VRAM and speed")
     args = parser.parse_args()
@@ -130,23 +137,32 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU is required for GRPO training.")
 
-    compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     use_bf16 = compute_dtype == torch.bfloat16
-    print(f"GPU: {torch.cuda.get_device_name(0)} | compute_dtype={compute_dtype}")
+    print(f"GPU: {torch.cuda.get_device_name(0)} | compute_dtype={compute_dtype} | 4-bit={not args.no_4bit}")
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_dir, padding_side="left", truncation_side="left")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
     train_ds = load_dataset("json", data_files=args.train_file, split="train")
+    if args.max_baseline_pass_rate < 1.0 and "baseline_pass_rate" in train_ds.column_names:
+        train_ds = train_ds.filter(lambda r: r["baseline_pass_rate"] <= args.max_baseline_pass_rate)
+        print(f"Filtered to tasks with baseline_pass_rate <= {args.max_baseline_pass_rate}: {len(train_ds)} tasks")
     print_dataset_token_stats(train_ds, tokenizer)
 
-    bnb_config = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_use_double_quant=True,
-        bnb_4bit_compute_dtype=compute_dtype,
-    )
+    bnb_config = None
+    model_init_kwargs: dict[str, Any] = {"low_cpu_mem_usage": True}
+    if not args.no_4bit:
+        bnb_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+    else:
+        model_init_kwargs["torch_dtype"] = compute_dtype
+
     lora_config = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
@@ -156,8 +172,9 @@ def main() -> None:
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     )
 
-    run_dir = f"{args.output_dir}_{args.reward_mode}"
-    metrics_path = os.path.join(ROOT_DIR, "outputs", f"grpo_{args.reward_mode}_metrics.jsonl")
+    run_tag = args.run_name or f"{args.reward_mode}"
+    run_dir = f"{args.output_dir}_{run_tag}"
+    metrics_path = os.path.join(ROOT_DIR, "outputs", f"grpo_{run_tag}_metrics.jsonl")
 
     grpo_config = GRPOConfig(
         output_dir=run_dir,
@@ -170,11 +187,13 @@ def main() -> None:
         gradient_accumulation_steps=args.grad_accum_steps,
         steps_per_generation=args.steps_per_generation,
         num_generations=args.num_generations,
+        num_iterations=args.num_iterations,
         max_completion_length=args.max_completion_length,
         temperature=0.8,
         top_p=0.95,
         beta=args.beta,
-        loss_type="dapo",
+        loss_type=args.loss_type,
+        scale_rewards=args.scale_rewards,
         mask_truncated_completions=True,
         bf16=use_bf16,
         fp16=not use_bf16,
@@ -184,7 +203,7 @@ def main() -> None:
         save_total_limit=3,
         report_to="none",
         remove_unused_columns=False,
-        model_init_kwargs={"low_cpu_mem_usage": True},
+        model_init_kwargs=model_init_kwargs,
         seed=42,
     )
 
@@ -203,10 +222,14 @@ def main() -> None:
 
     print(
         f"\nStarting GRPO ({'SMOKE 2 steps' if args.smoke else f'{args.epochs} epochs'}) | "
-        f"reward_mode={args.reward_mode} | beta={args.beta} | lr={args.lr}"
+        f"run={run_tag} | reward={args.reward_mode} | loss={args.loss_type} | "
+        f"scale={args.scale_rewards} | beta={args.beta} | lr={args.lr} | mu={args.num_iterations}"
     )
     t0 = time.monotonic()
-    trainer.train()
+    resume_ckpt: bool | str | None = args.resume_from_checkpoint
+    if isinstance(resume_ckpt, str) and resume_ckpt.lower() in ("true", "1", "latest"):
+        resume_ckpt = True
+    trainer.train(resume_from_checkpoint=resume_ckpt)
     elapsed = time.monotonic() - t0
 
     final_adapter_dir = os.path.join(run_dir, "final_adapter")

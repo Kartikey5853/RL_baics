@@ -160,7 +160,12 @@ def _stratified_sample(rows: list[dict], target_n: int, seed: int = 42) -> list[
     return chosen[:target_n]
 
 
-def run_gates_1_to_3(canonical_pool_size: int, seed: int) -> list[dict]:
+def run_gates_1_to_3(
+    canonical_pool_size: int,
+    seed: int,
+    allowed_difficulties: set[str] | None = None,
+    tag: str = "",
+) -> list[dict]:
     """Filter KodCode down to clean, decontaminated, canonical-passing tasks."""
     print(f"Loading {DATASET_ID}...")
     ds = load_dataset(DATASET_ID, split="train")
@@ -170,6 +175,11 @@ def run_gates_1_to_3(canonical_pool_size: int, seed: int) -> list[dict]:
     clean_candidates: list[dict] = []
 
     for idx, row in enumerate(ds):
+        diff = str(row.get("gpt_difficulty") or "unknown")
+        if allowed_difficulties and diff not in allowed_difficulties:
+            gate_counts["drop_difficulty_filter"] += 1
+            continue
+
         info = _parse_test_info(row.get("test_info"))
         question = str(row.get("question") or "").strip()
         solution = str(row.get("solution") or "").strip()
@@ -242,7 +252,8 @@ def run_gates_1_to_3(canonical_pool_size: int, seed: int) -> list[dict]:
         print(f"  canonical_{k:<28} {v:>5}")
 
     os.makedirs(DATA_DIR, exist_ok=True)
-    clean_path = os.path.join(DATA_DIR, "kodcode_clean_pool.jsonl")
+    prefix = f"kodcode_{tag}_" if tag else "kodcode_"
+    clean_path = os.path.join(DATA_DIR, f"{prefix}clean_pool.jsonl")
     with open(clean_path, "w", encoding="utf-8") as fh:
         for item in verified_pool:
             fh.write(json.dumps(item) + "\n")
@@ -250,23 +261,31 @@ def run_gates_1_to_3(canonical_pool_size: int, seed: int) -> list[dict]:
     return verified_pool
 
 
-def _load_4bit_model(model_dir: str):
-    compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+def _load_model(model_dir: str, use_4bit: bool = True):
+    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    bnb_config = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_use_double_quant=True,
-        bnb_4bit_compute_dtype=compute_dtype,
-    )
-    model = AutoModelForCausalLM.from_pretrained(
-        model_dir,
-        quantization_config=bnb_config,
-        device_map="auto",
-        low_cpu_mem_usage=True,
-    )
+    if use_4bit:
+        bnb_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+        model = AutoModelForCausalLM.from_pretrained(
+            model_dir,
+            quantization_config=bnb_config,
+            device_map="auto",
+            low_cpu_mem_usage=True,
+        )
+    else:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_dir,
+            torch_dtype=compute_dtype,
+            device_map="auto",
+            low_cpu_mem_usage=True,
+        )
     model.eval()
     return model, tokenizer
 
@@ -278,10 +297,13 @@ def run_gate_4_goldilocks(
     max_new_tokens: int,
     target_goldilocks: int,
     max_candidates: int,
+    tag: str = "",
+    use_4bit: bool = True,
 ) -> None:
     """Sample k rollouts per task with the base model and keep 1..k-1 pass tasks."""
-    cal_path = os.path.join(DATA_DIR, "kodcode_calibration_log.jsonl")
-    gold_path = os.path.join(DATA_DIR, "kodcode_goldilocks_train.jsonl")
+    prefix = f"kodcode_{tag}_" if tag else "kodcode_"
+    cal_path = os.path.join(DATA_DIR, f"{prefix}calibration_log.jsonl")
+    gold_path = os.path.join(DATA_DIR, f"{prefix}goldilocks_train.jsonl")
 
     seen: dict[str, dict] = {}
     if os.path.exists(cal_path):
@@ -296,8 +318,8 @@ def run_gate_4_goldilocks(
     if gold_count >= target_goldilocks:
         print(f"Already have {gold_count} Goldilocks tasks (target={target_goldilocks}).")
     else:
-        print(f"\n=== Gate 4 (Goldilocks pass@{rollouts_per_prompt} Filter) ===")
-        model, tokenizer = _load_4bit_model(model_dir)
+        print(f"\n=== Gate 4 (Goldilocks pass@{rollouts_per_prompt} Filter, 4-bit={use_4bit}) ===")
+        model, tokenizer = _load_model(model_dir, use_4bit=use_4bit)
         to_process = [item for item in verified_pool[:max_candidates] if item["task_id"] not in seen]
 
         t0 = time.monotonic()
@@ -392,18 +414,27 @@ def main() -> None:
     parser.add_argument("--rollouts", type=int, default=4, help="Rollouts per task for pass@k filter")
     parser.add_argument("--max-new-tokens", type=int, default=448)
     parser.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--difficulties", nargs="*", default=None, help="Optional filter e.g. medium hard")
+    parser.add_argument("--tag", default="", help="Optional prefix for output files (e.g. 7b)")
+    parser.add_argument("--no-4bit", action="store_true", help="Load fp16/bf16 instead of 4-bit (faster on T4 for 1.5B)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--skip-goldilocks", action="store_true", help="Only run CPU Gates 1-3")
     args = parser.parse_args()
 
-    clean_path = os.path.join(DATA_DIR, "kodcode_clean_pool.jsonl")
+    prefix = f"kodcode_{args.tag}_" if args.tag else "kodcode_"
+    clean_path = os.path.join(DATA_DIR, f"{prefix}clean_pool.jsonl")
     if os.path.exists(clean_path):
         print(f"Loading existing canonical pool from {clean_path}...")
         with open(clean_path, encoding="utf-8") as fh:
             verified_pool = [json.loads(line) for line in fh if line.strip()]
         print(f"Loaded {len(verified_pool)} canonical-verified tasks.")
     else:
-        verified_pool = run_gates_1_to_3(canonical_pool_size=args.canonical_pool, seed=args.seed)
+        verified_pool = run_gates_1_to_3(
+            canonical_pool_size=args.canonical_pool,
+            seed=args.seed,
+            allowed_difficulties=set(args.difficulties) if args.difficulties else None,
+            tag=args.tag,
+        )
 
     if not args.skip_goldilocks:
         run_gate_4_goldilocks(
@@ -413,6 +444,8 @@ def main() -> None:
             max_new_tokens=args.max_new_tokens,
             target_goldilocks=args.target_goldilocks,
             max_candidates=args.max_candidates,
+            tag=args.tag,
+            use_4bit=not args.no_4bit,
         )
 
 
