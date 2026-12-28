@@ -79,12 +79,17 @@ Measured on **full `HumanEval+` (`n=164`)** via `scripts/02_eval_baseline.py --d
    * **Step 3a — Inspected `KodCode/KodCode-Light-RL-10K`** (`scripts/04_inspect_kodcode.py`, cached locally; 10,000 rows, 18 columns; `gpt_difficulty`: `easy` 6,601, `medium` 1,922, `hard` 1,477; 12 subsets).
      * `question` is prose without function name; `test_info` (len=1 on all 10,000 rows) provides `function_name`, `function_declaration`, and `docstring`.
      * `test` defines `def test_*():` functions on all 10,000 rows (`8,784` use `from solution import ...`, `3` use `import solution`, `1,216` call directly). `494` use `pytest`, `74` `mock`, `28` `unittest` (`pytest` is not installed in `venv`).
-2. **Step 3b & 3c — Sandbox Update & Data Lab Curation (Resume Here — explain design before coding!):**
-   * Update `gym_env/sandbox.py` (plus `rewards.py` / `tests/test_gym.py`) to run `def test_*()` test suites cleanly: write candidate code to `solution.py`, prepend `tmpdir` to `sys.path` (required under `python -I`), preload candidate symbols for direct-call rows, and run each `test_*()` individually.
-   * Filter out `pytest`/`unittest`/`mock` and non-stdlib rows, **validate reference `solution`s** through `sandbox.py`, format prompts with `question` + `function_declaration` matching `scripts/02_eval_baseline.py`, **decontaminate** against `HumanEval+` (and `MBPP+` if used as secondary eval), and run **Goldilocks difficulty filtering** (`k=4` rollouts -> keep **~100–150 tasks** in the `1/4–3/4` pass band).
-3. **Step 4 — GRPO Training (Explained First, No Vibe-Coding):**
-   * Walk through GRPO loss, group advantage normalization, KL `beta`, `num_generations`, `max_completion_length`, and QLoRA memory tuning on RTX 3050 before training.
-   * Track `mean_reward`, `reward_std`, zero-variance fraction, completion length, KL divergence, and checkpoint evals.
-   * Run at least one **Data Lab ablation** (e.g., `shaped` vs `binary` reward, or 2-turn `CodingGymEnv` self-debug loop).
-4. **Step 5 — Post-RL Held-Out Evaluation:**
-   * Re-run `02_eval_baseline.py` on untouched `HumanEval+` (and optionally `MBPP+`) with the trained LoRA adapter and compare before/after `pass@1` and failure taxonomy shifts.
+2. **Step 3b & 3c — Sandbox Update & Data Lab Curation (Completed):**
+   * Updated `gym_env/sandbox.py`, `gym_env/rewards.py`, `gym_env/coding_gym.py`, `gym_env/__init__.py`, and `tests/test_gym.py` (14/14 tests passing) to support `def test_*()` test suites (`solution.py` in `tmpdir`, `sys.path` insertion under `python -I`, public symbol preloading for direct-call suites, and per-test function scoring).
+   * Wrote `scripts/05_curate_kodcode.py` and **ran all 4 Gates**:
+     * Gates 1 & 2: `6,062` passed static + strict decontamination (`3,196` overlap dropped, `742` non-stdlib/unsafe dropped).
+     * Gate 3: `394/400` canonical passed (`6` broken ground-truth tasks caught & dropped).
+     * Gate 4 (`pass@4` on 200 candidates in `3466.9s`): **`89` `goldilocks`** (`44.5%`), **`48` `too_easy`**, **`63` `too_hard`** -> saved to `data/kodcode_goldilocks_train.jsonl`.
+3. **Step 4 — GRPO Training (Completed `shaped` run):**
+   * `scripts/06_train_grpo.py`: 4-bit NF4 QLoRA + `LoRA(r=16, alpha=32)` + `GRPOTrainer` (`loss_type="dapo"`, `mask_truncated_completions=True`, `num_generations=4`, `steps_per_generation=4`, `per_device_train_batch_size=1`, `gradient_accumulation_steps=8`, `beta=0.02`, `lr=5e-6`, `paged_adamw_8bit`).
+   * Ran 88 optimizer steps (2.0 epochs, ~6008.7s) -> adapter saved in `checkpoints/grpo_qwen2.5_1.5b_shaped/final_adapter`; logs in `outputs/grpo_shaped_metrics.jsonl`.
+   * Updated `scripts/02_eval_baseline.py` to support `--lora-dir` for apples-to-apples post-RL evaluation.
+4. **Step 5 — Post-RL Held-Out Evaluation (Completed `shaped` eval; optional ablations remain):**
+   * Evaluated `checkpoints/grpo_qwen2.5_1.5b_shaped/final_adapter` on held-out `HumanEval+` (`n=164`): Base pass@1 `108/164 (65.9%) -> 111/164 (67.7%) [+3]`, Plus pass@1 `100/164 (61.0%) -> 102/164 (62.2%) [+2]` (`scripts/07_compare_evals.py`).
+   * Added `scripts/08_plot_results.py` for 3-panel Matplotlib summary charts.
+   * Optional next runs: generate chart with `scripts/08_plot_results.py`, run `--reward-mode binary` ablation or `MBPP+` eval, or build the pipeline visualizer frontend.

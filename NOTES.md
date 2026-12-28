@@ -39,5 +39,9 @@ GRPO Trainer (next step)
   1. Update `gym_env/sandbox.py` (plus `rewards.py` / `tests/test_gym.py`) to support `def test_*()` test suites: write candidate code to `solution.py` in `tmpdir`, prepend `tmpdir` to `sys.path` (required under `python -I`), preload candidate symbols for direct-call tests, and execute each top-level `test_*()` function independently.
   2. Run Data Lab curation: filter out `pytest`/`unittest`/`mock` and non-stdlib rows, validate canonical `solution` in `sandbox.py`, format prompts as `question` + `function_declaration` matching `scripts/02_eval_baseline.py`, decontaminate against `HumanEval+` (and `MBPP+` if used), and filter `k=4` rollouts to ~100–150 Goldilocks tasks (`1/4–3/4` pass band) before Step 4 GRPO.
 - **Push Sync (`main`):**
-  - Committed and pushed `scripts/04_inspect_dataset.py`, `COMMIT_PLAN.md`, `HANDOFF.md`, and `NOTES.md` to `https://github.com/Kartikey5853/RL_baics.git` (`main`).
-  - Note for next chat: `outputs/kodcode_sample_preview.md` has not been generated yet (`scripts/04_inspect_dataset.py` has not been executed yet, and line 39 checks `"g_difficulty"` while the dataset column is `"gpt_difficulty"`).
+  - Committed and pushed Step 3b–5 codebase + `data/kodcode_goldilocks_train.jsonl` (89 tasks) to `https://github.com/Kartikey5853/RL_baics.git` (`main`).
+  - Intermediate Gate 3/4 artifacts (`data/kodcode_clean_pool.jsonl`, `data/kodcode_calibration_log.jsonl`), `checkpoints/`, and `outputs/` stay gitignored locally.
+  - **Step 4 & Step 5 Results Logged Locally:**
+    - `scripts/06_train_grpo.py` (`reward_mode="shaped"`, 88 optimizer steps, 2.0 epochs, ~6008.7s runtime): final step reward `0.864`, `gym/exact_pass_rate` `0.625`, `kl` `0.00029`.
+    - `scripts/07_compare_evals.py` on held-out `HumanEval+` (`n=164`): Base pass@1 `108/164 (65.9%) -> 111/164 (67.7%) [+3]`; Plus pass@1 `100/164 (61.0%) -> 102/164 (62.2%) [+2]` (+3 gained: `HumanEval/87`, `HumanEval/90`, `HumanEval/143`; -1 regressed: `HumanEval/48`).
+    - Next optional runs: `scripts/08_plot_results.py` chart generation and/or `binary` reward ablation (`--reward-mode binary`).
