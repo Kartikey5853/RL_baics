@@ -13,6 +13,7 @@ import time
 from collections import Counter
 
 import torch
+from peft import PeftModel
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
@@ -80,7 +81,7 @@ def prepare_solution(completion: str, task_prompt: str, entry_point: str) -> tup
     return extracted.code, "missing_entry_point"
 
 
-def load_model(model_dir: str, use_4bit: bool):
+def load_model(model_dir: str, use_4bit: bool, lora_dir: str | None = None):
     compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     if tokenizer.pad_token is None:
@@ -106,6 +107,8 @@ def load_model(model_dir: str, use_4bit: bool):
             device_map="auto",
             low_cpu_mem_usage=True,
         )
+    if lora_dir:
+        model = PeftModel.from_pretrained(model, lora_dir)
     model.eval()
     return model, tokenizer
 
@@ -114,6 +117,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate baseline coding pass@1 on EvalPlus.")
     parser.add_argument("--dataset", choices=["humaneval", "mbpp"], default="humaneval")
     parser.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--lora-dir", default=None, help="Optional LoRA adapter path to evaluate after RL")
     parser.add_argument("--limit", type=int, default=0, help="Evaluate only first N problems (0 = all)")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--no-4bit", action="store_true", help="Load bf16/fp16 instead of 4-bit NF4")
@@ -136,8 +140,8 @@ def main() -> None:
     if args.limit > 0:
         task_items = task_items[: args.limit]
 
-    print(f"Loading model from {args.model_dir} (4-bit={not args.no_4bit})...")
-    model, tokenizer = load_model(args.model_dir, use_4bit=not args.no_4bit)
+    print(f"Loading model from {args.model_dir} (4-bit={not args.no_4bit}, lora={args.lora_dir})...")
+    model, tokenizer = load_model(args.model_dir, use_4bit=not args.no_4bit, lora_dir=args.lora_dir)
 
     base_passes = 0
     plus_passes = 0
