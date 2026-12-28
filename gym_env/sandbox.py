@@ -86,8 +86,18 @@ def check_code_safety(code: str) -> str | None:
     return None
 
 
-def _build_runner_script(code: str, test_cases: list[str], max_mem_mb: int) -> str:
-    """Construct a self-contained test runner script executed inside the sandbox."""
+def extract_test_function_names(test_suite: str) -> list[str]:
+    """Return top-level `def test_*()` function names in definition order."""
+    tree = ast.parse(test_suite)
+    return [
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    ]
+
+
+def _build_assert_runner_script(code: str, test_cases: list[str], max_mem_mb: int) -> str:
+    """Construct a runner script for list-of-assert tests (MBPP / HumanEval style)."""
     mem_bytes = max_mem_mb * 1024 * 1024
     tests_json = json.dumps(test_cases)
     code_json = json.dumps(code)
@@ -148,17 +158,124 @@ def _build_runner_script(code: str, test_cases: list[str], max_mem_mb: int) -> s
     )
 
 
-def run_python_tests(
-    code: str,
-    test_cases: list[str],
-    timeout_s: float = 2.0,
-    max_mem_mb: int = 512,
-) -> ExecutionResult:
-    """Execute candidate Python code against unit test assertions in an isolated subprocess."""
-    total = len(test_cases)
-    if total == 0:
-        raise ValueError("test_cases must be non-empty")
+def _build_suite_runner_script(test_suite: str, test_names: list[str], max_mem_mb: int) -> str:
+    """Construct a runner script for `def test_*()` test modules (KodCode style).
 
+    Writes candidate code as `solution.py`, adds tmpdir to sys.path (since `python -I`
+    isolates sys.path), preloads symbols for direct-call suites, and runs each `test_*`.
+    """
+    mem_bytes = max_mem_mb * 1024 * 1024
+    suite_json = json.dumps(test_suite)
+    names_json = json.dumps(test_names)
+    total_count = max(1, len(test_names))
+    return textwrap.dedent(
+        f"""\
+        import json
+        import os
+        import resource
+        import sys
+        import traceback
+
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, ({mem_bytes}, {mem_bytes}))
+        except (ValueError, OSError):
+            pass
+
+        _SUITE = {suite_json}
+        _TEST_NAMES = {names_json}
+        _TOTAL = {total_count}
+
+        try:
+            import solution
+        except Exception:
+            print(json.dumps({{
+                "stage": "import_solution",
+                "passed": 0,
+                "total": _TOTAL,
+                "error_type": "runtime_error",
+                "error_msg": traceback.format_exc(limit=3),
+            }}))
+            print("{_SENTINEL}")
+            raise SystemExit(0)
+
+        _ns = {{"__name__": "__main__"}}
+        for _k, _v in vars(solution).items():
+            if not _k.startswith("__"):
+                _ns[_k] = _v
+
+        try:
+            exec(compile(_SUITE, "<test_suite>", "exec"), _ns)
+        except AssertionError as exc:
+            print(json.dumps({{
+                "stage": "suite_exec",
+                "passed": 0,
+                "total": _TOTAL,
+                "error_type": "assertion_error",
+                "error_msg": f"Suite assertion failed: {{exc}}",
+            }}))
+            print("{_SENTINEL}")
+            raise SystemExit(0)
+        except Exception:
+            print(json.dumps({{
+                "stage": "suite_exec",
+                "passed": 0,
+                "total": _TOTAL,
+                "error_type": "runtime_error",
+                "error_msg": traceback.format_exc(limit=3),
+            }}))
+            print("{_SENTINEL}")
+            raise SystemExit(0)
+
+        if not _TEST_NAMES:
+            print(json.dumps({{
+                "stage": "tests",
+                "passed": 1,
+                "total": 1,
+                "error_type": None,
+                "error_msg": None,
+            }}))
+            print("{_SENTINEL}")
+            raise SystemExit(0)
+
+        passed = 0
+        first_error_type = None
+        first_error_msg = None
+
+        for fn_name in _TEST_NAMES:
+            try:
+                _ns[fn_name]()
+                passed += 1
+            except AssertionError as exc:
+                if first_error_type is None:
+                    first_error_type = "assertion_error"
+                    first_error_msg = f"Failed {{fn_name}}(): {{exc}}"
+            except Exception:
+                if first_error_type is None:
+                    first_error_type = "runtime_error"
+                    first_error_msg = f"{{fn_name}}() raised: " + traceback.format_exc(limit=3)
+
+        print(json.dumps({{
+            "stage": "tests",
+            "passed": passed,
+            "total": _TOTAL,
+            "error_type": first_error_type,
+            "error_msg": first_error_msg,
+        }}))
+        print("{_SENTINEL}")
+        """
+    )
+
+
+def _execute_in_sandbox(
+    code: str,
+    runner_src: str,
+    total: int,
+    timeout_s: float,
+    extra_files: dict[str, str] | None = None,
+) -> ExecutionResult:
+    """Run static safety check + isolated subprocess execution with process-group timeout."""
     safety_issue = check_code_safety(code)
     if safety_issue is not None:
         status = "syntax_error" if safety_issue.startswith("SyntaxError:") else "blocked_cheat"
@@ -169,9 +286,12 @@ def run_python_tests(
             error_msg=safety_issue,
         )
 
-    runner_src = _build_runner_script(code, test_cases, max_mem_mb=max_mem_mb)
-
     with tempfile.TemporaryDirectory(prefix="rl_gym_") as tmpdir:
+        if extra_files:
+            for rel_name, content in extra_files.items():
+                with open(os.path.join(tmpdir, rel_name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+
         runner_path = os.path.join(tmpdir, "run_tests.py")
         with open(runner_path, "w", encoding="utf-8") as fh:
             fh.write(runner_src)
@@ -238,4 +358,50 @@ def run_python_tests(
         passed_count=passed,
         total_count=total,
         error_msg=(payload.get("error_msg") or "")[:500] or None,
+    )
+
+
+def run_python_tests(
+    code: str,
+    test_cases: list[str],
+    timeout_s: float = 2.0,
+    max_mem_mb: int = 512,
+) -> ExecutionResult:
+    """Execute candidate Python code against a list of assert statements."""
+    total = len(test_cases)
+    if total == 0:
+        raise ValueError("test_cases must be non-empty")
+
+    runner_src = _build_assert_runner_script(code, test_cases, max_mem_mb=max_mem_mb)
+    return _execute_in_sandbox(code, runner_src, total=total, timeout_s=timeout_s)
+
+
+def run_python_test_suite(
+    code: str,
+    test_suite: str,
+    timeout_s: float = 2.0,
+    max_mem_mb: int = 512,
+) -> ExecutionResult:
+    """Execute candidate Python code (as `solution.py`) against a `def test_*()` suite."""
+    if not test_suite or not test_suite.strip():
+        raise ValueError("test_suite must be non-empty")
+
+    try:
+        test_names = extract_test_function_names(test_suite)
+    except SyntaxError as exc:
+        return ExecutionResult(
+            status="runtime_error",
+            passed_count=0,
+            total_count=1,
+            error_msg=f"Invalid test suite syntax: {exc.msg}",
+        )
+
+    total = max(1, len(test_names))
+    runner_src = _build_suite_runner_script(test_suite, test_names, max_mem_mb=max_mem_mb)
+    return _execute_in_sandbox(
+        code,
+        runner_src,
+        total=total,
+        timeout_s=timeout_s,
+        extra_files={"solution.py": code},
     )

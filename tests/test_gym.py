@@ -11,7 +11,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from gym_env import CodingGymEnv, CodingTask, compute_reward, extract_and_validate, run_python_tests
+from gym_env import (
+    CodingGymEnv,
+    CodingTask,
+    compute_reward,
+    extract_and_validate,
+    make_trl_reward_func,
+    run_python_test_suite,
+    run_python_tests,
+)
 
 
 class TestExtractor(unittest.TestCase):
@@ -41,6 +49,18 @@ class TestSandboxAndRewards(unittest.TestCase):
         "assert add(-1, 1) == 0",
         "assert add(0, 0) == 0",
     ]
+
+    SUITE_WITH_IMPORT = (
+        "from solution import add\n\n"
+        "def test_positive():\n    assert add(1, 2) == 3\n\n"
+        "def test_zero():\n    assert add(0, 0) == 0\n\n"
+        "def test_negative():\n    assert add(-2, 1) == -1\n"
+    )
+
+    SUITE_DIRECT_CALL = (
+        "def test_direct():\n    assert add(10, 5) == 15\n\n"
+        "def test_direct_neg():\n    assert add(-1, -1) == -2\n"
+    )
 
     def test_passing_solution_gets_full_reward(self) -> None:
         comp = "```python\ndef add(a, b):\n    return a + b\n```"
@@ -85,6 +105,37 @@ class TestSandboxAndRewards(unittest.TestCase):
         shaped = compute_reward(comp, self.TESTS, entry_point="add", mode="shaped")
         self.assertEqual(shaped.status, "blocked_cheat")
         self.assertEqual(shaped.reward, 0.0)
+
+    def test_kodcode_suite_from_solution_import(self) -> None:
+        comp = "```python\ndef add(a, b):\n    return a + b\n```"
+        res = compute_reward(comp, test_suite=self.SUITE_WITH_IMPORT, entry_point="add", mode="shaped")
+        self.assertEqual(res.status, "passed")
+        self.assertEqual(res.passed_count, 3)
+        self.assertEqual(res.total_count, 3)
+        self.assertEqual(res.reward, 1.0)
+
+    def test_kodcode_suite_partial_credit(self) -> None:
+        comp = "```python\ndef add(a, b):\n    return 3 if a == 1 else 0\n```"
+        res = compute_reward(comp, test_suite=self.SUITE_WITH_IMPORT, entry_point="add", mode="shaped")
+        self.assertEqual(res.status, "assertion_error")
+        self.assertEqual(res.passed_count, 2)
+        self.assertEqual(res.total_count, 3)
+        self.assertLess(res.reward, 1.0)
+
+    def test_kodcode_suite_direct_call_without_import(self) -> None:
+        code = "def add(a, b):\n    return a + b\n"
+        res = run_python_test_suite(code, self.SUITE_DIRECT_CALL)
+        self.assertEqual(res.status, "passed")
+        self.assertEqual(res.passed_count, 2)
+
+    def test_trl_reward_adapter_handles_test_suite(self) -> None:
+        fn = make_trl_reward_func(mode="shaped")
+        scores = fn(
+            completions=["```python\ndef add(a, b):\n    return a + b\n```"],
+            test_suite=[self.SUITE_WITH_IMPORT],
+            entry_point=["add"],
+        )
+        self.assertEqual(scores, [1.0])
 
     def test_multiturn_gym_gives_error_feedback_then_solves(self) -> None:
         env = CodingGymEnv(reward_mode="shaped", max_turns=2)

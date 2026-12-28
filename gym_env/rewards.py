@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from gym_env.extractor import extract_and_validate
-from gym_env.sandbox import run_python_tests
+from gym_env.sandbox import (
+    extract_test_function_names,
+    run_python_test_suite,
+    run_python_tests,
+)
 
 
 @dataclass(frozen=True)
@@ -38,14 +42,32 @@ def _completion_to_text(completion: Any) -> str:
     return str(completion)
 
 
+def _count_expected_tests(
+    test_cases: list[str] | None,
+    test_suite: str | None,
+) -> int:
+    if test_cases:
+        return len(test_cases)
+    if test_suite:
+        try:
+            return max(1, len(extract_test_function_names(test_suite)))
+        except SyntaxError:
+            return 1
+    raise ValueError("Provide either test_cases or test_suite")
+
+
 def compute_reward(
     completion: str,
-    test_cases: list[str],
+    test_cases: list[str] | None = None,
     entry_point: str | None = None,
     mode: str = "shaped",
     timeout_s: float = 2.0,
+    test_suite: str | None = None,
 ) -> RewardBreakdown:
     """Score a generated coding completion against hidden unit tests.
+
+    Accepts either `test_cases` (list of assert strings) or `test_suite`
+    (KodCode-style Python module with `def test_*()` functions).
 
     Modes:
     - "binary": Pure RLVR (1.0 if all tests pass, else 0.0). Minimal reward-hacking
@@ -57,8 +79,8 @@ def compute_reward(
     if mode not in ("binary", "shaped"):
         raise ValueError(f"Unsupported reward mode: {mode}")
 
+    total = _count_expected_tests(test_cases, test_suite)
     extracted = extract_and_validate(completion, entry_point=entry_point)
-    total = len(test_cases)
 
     if not extracted.syntax_ok:
         return RewardBreakdown(
@@ -85,7 +107,10 @@ def compute_reward(
             error_msg=extracted.error,
         )
 
-    exec_res = run_python_tests(extracted.code, test_cases, timeout_s=timeout_s)
+    if test_suite is not None:
+        exec_res = run_python_test_suite(extracted.code, test_suite, timeout_s=timeout_s)
+    else:
+        exec_res = run_python_tests(extracted.code, test_cases or [], timeout_s=timeout_s)
 
     if exec_res.status == "blocked_cheat":
         return RewardBreakdown(
@@ -95,7 +120,7 @@ def compute_reward(
             syntax_ok=True,
             has_entry_point=True,
             passed_count=0,
-            total_count=total,
+            total_count=exec_res.total_count,
             error_msg=exec_res.error_msg,
         )
 
@@ -127,23 +152,29 @@ def make_trl_reward_func(
 ) -> Callable[..., list[float]]:
     """Build a TRL GRPOTrainer-compatible reward callable.
 
-    TRL passes `completions` alongside any extra dataset columns as keyword lists
-    (`test_cases`, `entry_point`, etc.).
+    Supports dataset columns `test_cases` (list[str]) and/or `test_suite` (str),
+    alongside optional `entry_point`.
     """
 
     def verifiable_code_reward(
         completions: list[Any],
-        test_cases: list[list[str]],
+        test_cases: list[list[str] | None] | None = None,
+        test_suite: list[str | None] | None = None,
         entry_point: list[str | None] | None = None,
         **kwargs: Any,
     ) -> list[float]:
-        ep_list = entry_point if entry_point is not None else [None] * len(completions)
+        n = len(completions)
+        tc_list = test_cases if test_cases is not None else [None] * n
+        ts_list = test_suite if test_suite is not None else [None] * n
+        ep_list = entry_point if entry_point is not None else [None] * n
+
         rewards: list[float] = []
-        for comp, tests, ep in zip(completions, test_cases, ep_list):
+        for comp, cases, suite, ep in zip(completions, tc_list, ts_list, ep_list):
             text = _completion_to_text(comp)
             breakdown = compute_reward(
                 text,
-                test_cases=tests,
+                test_cases=cases,
+                test_suite=suite,
                 entry_point=ep,
                 mode=mode,
                 timeout_s=timeout_s,

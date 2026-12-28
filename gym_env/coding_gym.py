@@ -8,12 +8,13 @@ from gym_env.rewards import RewardBreakdown, compute_reward
 
 @dataclass(frozen=True)
 class CodingTask:
-    """A verifiable coding exercise with hidden unit test assertions."""
+    """A verifiable coding exercise with hidden assert cases or a `def test_*()` suite."""
 
     task_id: str
     prompt: str
     entry_point: str | None
-    test_cases: list[str]
+    test_cases: list[str] = field(default_factory=list)
+    test_suite: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -61,7 +62,8 @@ class CodingGymEnv:
         self._turn += 1
         breakdown = compute_reward(
             action,
-            test_cases=self._task.test_cases,
+            test_cases=self._task.test_cases or None,
+            test_suite=self._task.test_suite,
             entry_point=self._task.entry_point,
             mode=self.reward_mode,
             timeout_s=self.timeout_s,
