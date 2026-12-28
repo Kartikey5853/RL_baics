@@ -85,11 +85,10 @@ Measured on **full `HumanEval+` (`n=164`)** via `scripts/02_eval_baseline.py --d
      * Gates 1 & 2: `6,062` passed static + strict decontamination (`3,196` overlap dropped, `742` non-stdlib/unsafe dropped).
      * Gate 3: `394/400` canonical passed (`6` broken ground-truth tasks caught & dropped).
      * Gate 4 (`pass@4` on 200 candidates in `3466.9s`): **`89` `goldilocks`** (`44.5%`), **`48` `too_easy`**, **`63` `too_hard`** -> saved to `data/kodcode_goldilocks_train.jsonl`.
-3. **Step 4 — GRPO Training (Completed `shaped` run):**
-   * `scripts/06_train_grpo.py`: 4-bit NF4 QLoRA + `LoRA(r=16, alpha=32)` + `GRPOTrainer` (`loss_type="dapo"`, `mask_truncated_completions=True`, `num_generations=4`, `steps_per_generation=4`, `per_device_train_batch_size=1`, `gradient_accumulation_steps=8`, `beta=0.02`, `lr=5e-6`, `paged_adamw_8bit`).
-   * Ran 88 optimizer steps (2.0 epochs, ~6008.7s) -> adapter saved in `checkpoints/grpo_qwen2.5_1.5b_shaped/final_adapter`; logs in `outputs/grpo_shaped_metrics.jsonl`.
-   * Updated `scripts/02_eval_baseline.py` to support `--lora-dir` for apples-to-apples post-RL evaluation.
-4. **Step 5 — Post-RL Held-Out Evaluation (Completed `shaped` eval; optional ablations remain):**
-   * Evaluated `checkpoints/grpo_qwen2.5_1.5b_shaped/final_adapter` on held-out `HumanEval+` (`n=164`): Base pass@1 `108/164 (65.9%) -> 111/164 (67.7%) [+3]`, Plus pass@1 `100/164 (61.0%) -> 102/164 (62.2%) [+2]` (`scripts/07_compare_evals.py`).
-   * Added `scripts/08_plot_results.py` for 3-panel Matplotlib summary charts.
-   * Optional next runs: generate chart with `scripts/08_plot_results.py`, run `--reward-mode binary` ablation or `MBPP+` eval, or build the pipeline visualizer frontend.
+3. **Step 4 & 5 — Run #1 Complete (`shaped` on `Qwen2.5-Coder-1.5B-Instruct`):**
+   * `scripts/06_train_grpo.py`: Ran 88 optimizer steps (2.0 epochs, `lr=5e-6`, `beta=0.02`, `num_generations=4`, `6009.0s`, Peak VRAM `2.87 GiB`, `KL ~ 0.0003`) -> adapter saved in `checkpoints/grpo_qwen2.5_1.5b_shaped/final_adapter`.
+   * Held-out `HumanEval+` (`n=164`): Base pass@1 `108/164 (65.9%) -> 111/164 (67.7%) [+3]`, Plus pass@1 `100/164 (61.0%) -> 102/164 (62.2%) [+2]` (`scripts/07_compare_evals.py`).
+   * Added `scripts/08_plot_results.py` and cloud/ablation flags across `05_curate_kodcode.py` and `06_train_grpo.py` (`--no-4bit`, `--num-iterations`, `--loss-type`, `--scale-rewards`, `--max-baseline-pass-rate`, `--difficulties`, `--tag`, `--run-name`, `--resume-from-checkpoint`, plus T4 `float16` capability check).
+4. **Next Experiment (Parallel Cloud Strategy):**
+   * **Colab (1.5B):** Fix Run #1 under-training (`--no-4bit`, `lr=2e-5`, `beta=0.001`, `num_iterations=2`, `--reward-mode binary`, `--max-baseline-pass-rate 0.50`, `num_generations=6` or `8`).
+   * **Kaggle (7B, `CUDA_VISIBLE_DEVICES=0`):** Evaluate `MBPP+` / `HumanEval+` baseline first, calibrate `KodCode` with `--difficulties medium hard --tag 7b`, then run 4-bit GRPO.
