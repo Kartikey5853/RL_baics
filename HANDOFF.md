@@ -92,3 +92,20 @@ Measured on **full `HumanEval+` (`n=164`)** via `scripts/02_eval_baseline.py --d
 4. **Next Experiment (Parallel Cloud Strategy):**
    * **Colab (1.5B):** Fix Run #1 under-training (`--no-4bit`, `lr=2e-5`, `beta=0.001`, `num_iterations=2`, `--reward-mode binary`, `--max-baseline-pass-rate 0.50`, `num_generations=6` or `8`).
    * **Kaggle (7B, `CUDA_VISIBLE_DEVICES=0`):** Evaluate `MBPP+` / `HumanEval+` baseline first, calibrate `KodCode` with `--difficulties medium hard --tag 7b`, then run 4-bit GRPO.
+
+---
+
+## 7. Completed Cloud Results & Phase 2 SWE Pivot (`2026-12-28`)
+* **Colab `1.5B` Run #2 (`fp16` LoRA, `binary` + `Dr. GRPO`, `scale_rewards=none`, `lr=2e-5`, `beta=0.001`, `mu=2`, `G=8`, `epochs=3`, `330` steps, `5272.0s`, `7.07 GiB` peak VRAM):**
+  * Held-out `HumanEval+` (`n=164`, vs `baseline_fp16`):
+    * `Base pass@1`: `108/164 (65.9%) -> 119/164 (72.6%)` (`+11` / `+6.7 pp`)
+    * `Plus pass@1`: `97/164 (59.1%) -> 108/164 (65.9%)` (`+11` / `+6.8 pp`)
+    * `Avg gen tokens`: `167.2 -> 164.3`; `truncated_at_max_tokens`: `3 -> 1`; `failed_base`: `52 -> 43`
+    * `Flips (Plus)`: `+19 gained / -8 regressed`
+* **Kaggle `7B` (`Qwen/Qwen2.5-Coder-7B-Instruct`, 4-bit QLoRA, `MBPP+` `n=80` slice):**
+  * Baseline: `Base pass@1: 68/80 (85.0%)`, `Plus pass@1: 56/80 (70.0%)` (`12` `failed_base`, `12` `failed_plus_edge_case`, `0` truncated, `708.9s`).
+  * Post-GRPO (`binary`, `dr_grpo`, `lr=1e-5`, `G=4`, `grad_accum=8`, `2` epochs): `Base pass@1: 67/80 (83.8%) [-1]`, `Plus pass@1: 56/80 (70.0%) [+0]`, `Avg gen tokens: 119.8 -> 120.5` (`1209.8s`).
+* **Phase 2 New Mandate (Boss / Company Order):**
+  1. **Model locked strictly to `Qwen 7B`** (`Qwen/Qwen2.5-Coder-7B-Instruct`).
+  2. **First:** Evaluate `Qwen 7B` on **`SWE-bench`** starting with a fast **`20–50` task subset** (no cloud VM access yet; local PC has 6 GB VRAM / 11 GB RAM / ~45 GB free disk, so keep Docker disk footprint bounded or use Modal), then scale to the full run overnight.
+  3. **Second:** Improve `7B` on SWE by **manually authoring verifiable SWE RL tasks from open-source GitHub repositories** (disjoint from `SWE-bench` repos, verified with `FAIL_TO_PASS` + `PASS_TO_PASS` + `.git` anti-leakage scrub).

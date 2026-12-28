@@ -45,3 +45,14 @@ GRPO Trainer (next step)
     - `scripts/06_train_grpo.py` (`reward_mode="shaped"`, 88 optimizer steps, 2.0 epochs, ~6008.7s runtime): final step reward `0.864`, `gym/exact_pass_rate` `0.625`, `kl` `0.00029`.
     - `scripts/07_compare_evals.py` on held-out `HumanEval+` (`n=164`): Base pass@1 `108/164 (65.9%) -> 111/164 (67.7%) [+3]`; Plus pass@1 `100/164 (61.0%) -> 102/164 (62.2%) [+2]` (+3 gained: `HumanEval/87`, `HumanEval/90`, `HumanEval/143`; -1 regressed: `HumanEval/48`).
     - Next optional runs: `scripts/08_plot_results.py` chart generation and/or `binary` reward ablation (`--reward-mode binary`).
+- **Cloud Ablations Logged (`2026-12-28`, Colab T4 & Kaggle T4):**
+  - **Colab `1.5B` Run #2 (`fp16`, `binary` + `Dr. GRPO`, `scale_rewards=none`, `lr=2e-5`, `beta=0.001`, `mu=2`, `G=8`, `epochs=3`, `330` steps, `5272s`, `7.07 GiB` peak VRAM):**
+    - `HumanEval+` (`n=164`, apples-to-apples against `baseline_fp16`): `Base pass@1: 108/164 (65.9%) -> 119/164 (72.6%) [+11]`, `Plus pass@1: 97/164 (59.1%) -> 108/164 (65.9%) [+11]`.
+    - `Avg gen tokens: 167.2 -> 164.3`; `truncated_at_max_tokens: 3 -> 1`; `failed_base: 52 -> 43`; flips (`Plus`): `+19 gained / -8 regressed`.
+  - **Kaggle `7B` (`Qwen/Qwen2.5-Coder-7B-Instruct`, 4-bit QLoRA, `MBPP+` `n=80` slice):**
+    - Baseline: `Base pass@1: 68/80 (85.0%)`, `Plus pass@1: 56/80 (70.0%)` (`12` `failed_base`, `12` `failed_plus_edge_case`, `0` truncated, `708.9s`).
+    - Post-GRPO (`binary`, `dr_grpo`, `lr=1e-5`, `G=4`, `grad_accum=8`, `2` epochs): `Base pass@1: 67/80 (83.8%) [-1]`, `Plus pass@1: 56/80 (70.0%) [+0]`, `Avg gen tokens: 119.8 -> 120.5` (under-stepped / needs telemetry check).
+- **Phase 2 Pivot (`2026-12-28` Afternoon — Boss Requirement):**
+  - Strictly lock model to **`Qwen 7B`** (`Qwen/Qwen2.5-Coder-7B-Instruct`).
+  - Step 1: Benchmark `7B` on **`SWE-bench`** (`20–50` tasks first with no cloud VM access, then scale full run overnight).
+  - Step 2: Improve `7B` SWE score by **manually authoring verifiable SWE RL tasks from open-source GitHub repositories** (disjoint from `SWE-bench` eval repos).

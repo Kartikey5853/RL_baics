@@ -2,11 +2,14 @@
 
 Remote: `https://github.com/Kartikey5853/RL_baics.git`
 
-## Push Before Launching Colab (1.5B) & Kaggle (7B)
+## Phase 1 Log Sync & Phase 2 SWE Pivot (`2026-12-28`)
 ```bash
 cd /home/kartikey/projects/RL/rl-code-gym
 git status
-git add gym_env/ tests/test_gym.py notebooks/ scripts/02_eval_baseline.py scripts/05_curate_kodcode.py scripts/06_train_grpo.py scripts/07_compare_evals.py scripts/08_plot_results.py data/kodcode_goldilocks_train.jsonl COMMIT_PLAN.md HANDOFF.md
-git commit -m "add Run 1 eval tools, cloud ablation flags, and persistent Colab notebook"
+git add .gitignore README.md NOTES.md HANDOFF.md COMMIT_PLAN.md notebooks/ scripts/ gym_env/ tests/
+git commit -m "log Colab 1.5B Dr.GRPO +6.8% win, Kaggle 7B MBPP baseline, and Phase 2 SWE pivot"
 git push origin main
 ```
+
+## Earlier Phase 1 Commit Reference
+- `add Run 1 eval tools, cloud ablation flags, and persistent Colab notebook`
