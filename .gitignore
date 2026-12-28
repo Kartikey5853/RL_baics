@@ -18,7 +18,7 @@ checkpoints/
 outputs/
 wandb/
 logs/
-data/kodcode_clean_pool.jsonl
-data/kodcode_calibration_log.jsonl
+data/kodcode_*clean_pool.jsonl
+data/kodcode_*calibration_log.jsonl
 .env
 .DS_Store
