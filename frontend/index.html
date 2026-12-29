@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RL Harness Studio — Line-by-Line Coding &amp; SWE RL Explorer</title>
+  <meta
+    name="description"
+    content="Interactive code editor and line-by-line learning studio covering prompts, AST extraction, anti-cheat sandboxes, GRPO rewards, Data Lab curation, EvalPlus, and non-oracle SWE-bench harnesses."
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">&gt;_</div>
+        <div>
+          <div class="brand-title">RL Harness Studio</div>
+          <div class="brand-sub">
+            Line-by-Line Coding &amp; SWE Gym Guide · <code>rl-code-gym</code>
+          </div>
+        </div>
+      </div>
+
+      <nav class="view-tabs" aria-label="Workspace modes">
+        <button class="view-tab is-active" data-view="walkthrough" type="button">
+          Code Walkthrough
+        </button>
+        <button class="view-tab" data-view="lab" type="button">
+          Prompt &amp; Harness Lab
+        </button>
+        <button class="view-tab" data-view="metrics" type="button">
+          Results &amp; GRPO Math
+        </button>
+      </nav>
+
+      <div class="topbar-meta">
+        <div class="progress-pill" id="progressPill" title="Key constructs marked understood">
+          <span class="progress-dot"></span>
+          <span id="progressText">0 / 0 studied</span>
+        </div>
+        <div class="kbd-hints" aria-label="Keyboard shortcuts">
+          <span><kbd>Click</kbd> Pin</span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> Step</span>
+          <span><kbd>Esc</kbd> Unpin</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 8-Stage Pipeline Flow Ribbon -->
+    <section class="pipeline-strip" aria-label="End-to-end RL harness pipeline flow">
+      <div class="pipeline-scroll" id="pipelineStrip"></div>
+    </section>
+
+    <!-- View 1: 3-Pane IDE Code Walkthrough -->
+    <main class="workspace" id="viewWalkthrough">
+      <!-- Left Sidebar: Ordered Curriculum -->
+      <aside class="sidebar" aria-label="Harness curriculum">
+        <div class="sidebar-header">
+          <span class="sidebar-title">Build Flow</span>
+          <span class="sidebar-count" id="lessonCountLabel">12 lessons</span>
+        </div>
+
+        <div class="lens-bar" role="group" aria-label="Code highlight lens">
+          <button class="lens-btn is-active" data-lens="all" type="button">All</button>
+          <button class="lens-btn" data-lens="prompt" type="button">Prompts</button>
+          <button class="lens-btn" data-lens="security" type="button">Guards</button>
+          <button class="lens-btn" data-lens="critical" type="button">Key ★</button>
+        </div>
+
+        <div class="lesson-list" id="lessonList"></div>
+      </aside>
+
+      <!-- Center Pane: Text Editor Canvas -->
+      <section class="editor-pane" aria-label="Code editor">
+        <div class="editor-chrome">
+          <div class="editor-tabs" id="sectionTabs"></div>
+          <div class="editor-actions">
+            <button class="btn-subtle" id="prevWalkBtn" type="button" title="Previous key line in execution order">
+              ◀ Prev Step
+            </button>
+            <button class="btn-subtle" id="nextWalkBtn" type="button" title="Next key line in execution order">
+              Next Step ▶
+            </button>
+          </div>
+        </div>
+
+        <div class="lesson-banner" id="lessonBanner"></div>
+
+        <div class="editor-scroll" id="editorScroll">
+          <div class="code-surface" id="codeSurface" role="region" aria-label="Source code lines"></div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Line-by-Line Teacher & Design Coach -->
+      <aside class="teacher-pane" aria-label="Line-by-line explanation">
+        <div class="teacher-header">
+          <span class="teacher-title">Line-by-Line Teacher</span>
+          <button class="btn-pin" id="pinToggleBtn" type="button">Hovering</button>
+        </div>
+        <div class="teacher-body" id="teacherBody"></div>
+      </aside>
+    </main>
+
+    <!-- View 2: Interactive Prompt & Harness Lab -->
+    <main class="lab-workspace is-hidden" id="viewLab">
+      <div class="lab-toolbar">
+        <div class="lab-switcher" role="tablist" aria-label="Interactive labs">
+          <button class="lab-tab is-active" data-lab="prompt" type="button" role="tab">
+            1. Prompt Contract Linter
+          </button>
+          <button class="lab-tab" data-lab="sandbox" type="button" role="tab">
+            2. Extractor, Sandbox &amp; GRPO Simulator
+          </button>
+          <button class="lab-tab" data-lab="swe" type="button" role="tab">
+            3. SWE SEARCH/REPLACE &amp; Repair Lab
+          </button>
+        </div>
+        <div class="lab-note">Edit prompts, candidate code, or patches live — mirrors the repo Python logic step-by-step.</div>
+      </div>
+
+      <div class="lab-content" id="labContent"></div>
+    </main>
+
+    <!-- View 3: Benchmarks, Curation Funnel & GRPO Math -->
+    <main class="metrics-workspace is-hidden" id="viewMetrics"></main>
+  </div>
+
+  <script src="generated/curriculum.js"></script>
+  <script src="simulator.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
