@@ -6,14 +6,14 @@
   const STORAGE_KEY = "rl_harness_studio_studied_v1";
 
   const PIPELINE_STAGES = [
-    { stage: 1, label: "Prompt Contract", artifact: "prompt" },
-    { stage: 2, label: "AST Extractor", artifact: "code" },
-    { stage: 3, label: "Sandbox & Guards", artifact: "ExecRes" },
-    { stage: 4, label: "Reward & Gym", artifact: "reward" },
-    { stage: 5, label: "4-Gate Curation", artifact: "goldilocks" },
-    { stage: 6, label: "GRPO / Dr. GRPO", artifact: "LoRA" },
-    { stage: 7, label: "EvalPlus & Flips", artifact: "pass@1" },
-    { stage: 8, label: "SWE & Docker", artifact: "git diff" },
+    { stage: 1, label: "Prompt" },
+    { stage: 2, label: "Extractor" },
+    { stage: 3, label: "Sandbox" },
+    { stage: 4, label: "Rewards" },
+    { stage: 5, label: "Curation" },
+    { stage: 6, label: "GRPO" },
+    { stage: 7, label: "EvalPlus" },
+    { stage: 8, label: "SWE" },
   ];
 
   const PY_KEYWORDS = new Set([
@@ -211,11 +211,11 @@
       const activeCls = activeLesson && activeLesson.stage === item.stage ? "is-active" : "";
       const arrow =
         idx < PIPELINE_STAGES.length - 1
-          ? `<div class="pipe-arrow"><span class="pipe-arrow-artifact">${escapeHtml(item.artifact)}</span><span>→</span></div>`
+          ? `<span class="pipe-arrow" aria-hidden="true">→</span>`
           : "";
       return `
         <button class="pipe-node ${activeCls}" data-stage="${item.stage}" type="button">
-          <span class="pipe-num">${item.stage}</span>
+          <span class="pipe-num">${item.stage}.</span>
           <span>${escapeHtml(item.label)}</span>
         </button>
         ${arrow}
@@ -280,10 +280,9 @@
       </div>
       <p class="banner-why">${formatInlineProse(lesson.whyItMatters)}</p>
       <div class="banner-flow">
-        <span>Flow:</span>
-        <span class="flow-chip"><strong>In:</strong> ${formatInlineProse(lesson.flowIn)}</span>
-        <span>→</span>
-        <span class="flow-chip"><strong>Out:</strong> ${formatInlineProse(lesson.flowOut)}</span>
+        <span class="flow-text"><strong>In:</strong> ${formatInlineProse(lesson.flowIn)}</span>
+        <span aria-hidden="true">→</span>
+        <span class="flow-text"><strong>Out:</strong> ${formatInlineProse(lesson.flowOut)}</span>
       </div>
     `;
 
@@ -323,9 +322,7 @@
       for (const line of sec.lines) {
         const ann = lesson.annotations[line.annotationKey];
         const imp = ann ? ann.importance : "context";
-        const dotChar = imp === "critical" ? "★" : imp === "core" ? "●" : "·";
         const dimmed = !matchesLens(ann) ? "is-dimmed" : "";
-        const hint = ann ? ann.inlineHint : "";
         const renderedCode = highlightPythonLine(line.text);
 
         chunks.push(`
@@ -336,12 +333,9 @@
             data-ann="${escapeHtml(line.annotationKey)}"
             tabindex="0"
           >
-            <span class="gutter-dot imp-${imp}" aria-hidden="true">${dotChar}</span>
+            <span class="gutter-marker imp-${imp}" aria-hidden="true"></span>
             <span class="line-no">${line.lineNo}</span>
-            <div class="line-content">
-              <span class="line-code-text">${renderedCode}</span>
-              ${hint ? `<span class="line-ghost-hint">← ${escapeHtml(hint)}</span>` : ""}
-            </div>
+            <span class="line-code-text">${renderedCode}</span>
           </div>
         `);
       }
@@ -463,42 +457,48 @@
 
     body.innerHTML = `
       <div class="teach-meta-row">
-        <span class="teach-line-badge">${escapeHtml(ann.filePath)} · L${target.lineNo} (${spanText})</span>
+        <span class="teach-line-badge">${escapeHtml(ann.filePath)} · Line ${target.lineNo} (${spanText})</span>
         <span class="cat-badge cat-${escapeHtml(ann.category)}">${escapeHtml(ann.category.replace("_", " "))}</span>
       </div>
 
-      <h3 class="teach-title">${escapeHtml(ann.title)}</h3>
+      <div>
+        <h3 class="teach-title">${escapeHtml(ann.title)}</h3>
+        ${ann.inlineHint ? `<p class="teach-lead">${formatInlineProse(ann.inlineHint)}</p>` : ""}
+      </div>
+
       <div class="teach-snippet">${escapeHtml(target.text.trim() || "(blank separator)")}</div>
 
-      <div class="teach-card">
-        <h4>What This Line Does</h4>
-        <p>${formatInlineProse(ann.what)}</p>
-      </div>
-
-      <div class="teach-card">
-        <h4>Why Written This Way</h4>
-        <p>${formatInlineProse(ann.why)}</p>
-      </div>
-
-      <div class="teach-card is-warn">
-        <h4>What Breaks Without It</h4>
-        <p>${formatInlineProse(ann.breaksIf)}</p>
-      </div>
-
-      ${
-        ann.interviewTip
-          ? `
-        <div class="teach-card is-interview">
-          <h4>★ Interview Takeaway</h4>
-          <p>${formatInlineProse(ann.interviewTip)}</p>
+      <div class="teach-list">
+        <div class="teach-row">
+          <h4>What this line does</h4>
+          <p>${formatInlineProse(ann.what)}</p>
         </div>
-      `
-          : ""
-      }
+
+        <div class="teach-row">
+          <h4>Why written this way</h4>
+          <p>${formatInlineProse(ann.why)}</p>
+        </div>
+
+        <div class="teach-row is-warn">
+          <h4>What breaks without it</h4>
+          <p>${formatInlineProse(ann.breaksIf)}</p>
+        </div>
+
+        ${
+          ann.interviewTip
+            ? `
+          <div class="teach-row is-interview">
+            <h4>Interview takeaway</h4>
+            <p>${formatInlineProse(ann.interviewTip)}</p>
+          </div>
+        `
+            : ""
+        }
+      </div>
 
       <div class="teach-actions">
         <button class="btn-mastered ${isDone ? "is-done" : ""}" id="markStudiedBtn" type="button">
-          ${isDone ? "✓ Marked Understood" : "Mark Construct Understood"}
+          ${isDone ? "Understood ✓" : "Mark understood"}
         </button>
       </div>
     `;
@@ -699,7 +699,7 @@
             <span class="check-badge">${c.level.toUpperCase()}</span>
             <div>
               <strong>${escapeHtml(c.rule)}</strong>
-              <div style="color: var(--text-secondary); font-size: 12px; margin-top: 2px;">${escapeHtml(c.detail)}</div>
+              <div style="color: var(--p-muted); font-size: 12.5px; margin-top: 2px;">${escapeHtml(c.detail)}</div>
             </div>
           </div>
         `
@@ -855,7 +855,7 @@
         <div class="trace-stage">
           <div class="trace-stage-head">
             <span>Stage 2 · extractor.py</span>
-            <span class="check-badge" style="background: var(--accent-soft); color: var(--accent);">
+            <span class="check-badge" style="background: var(--p-accent-soft); color: var(--p-accent);">
               fence=${res.extracted.hadCodeBlock} | syntax=${res.syntaxOk} | entry_point=${res.hasEntryPoint}
             </span>
           </div>
@@ -864,8 +864,8 @@
 
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span>Stage 3 · sandbox.py Static Guard &amp; Isolation</span>
-            <span class="check-badge" style="background:${res.safetyIssue ? "var(--coral-soft)" : "var(--emerald-soft)"};color:${res.safetyIssue ? "var(--coral)" : "var(--emerald)"}">
+            <span>Stage 3 · sandbox.py static guard &amp; isolation</span>
+            <span class="check-badge" style="background:${res.safetyIssue ? "var(--p-bad-bg)" : "var(--p-good-bg)"};color:${res.safetyIssue ? "var(--p-bad)" : "var(--p-good)"}">
               ${res.safetyIssue ? "BLOCKED CHEAT" : "SAFE FOR python -I"}
             </span>
           </div>
@@ -880,13 +880,13 @@
           <span class="check-badge">${escapeHtml(res.status.toUpperCase())}</span>
           <div>
             <strong>Stage 4 · Reward = ${res.reward.toFixed(4)}</strong>
-            <div style="color: var(--text-secondary); font-size: 12px; margin-top: 2px;">${escapeHtml(res.breakdownText)}</div>
+            <div style="color: var(--p-muted); font-size: 12.5px; margin-top: 2px;">${escapeHtml(res.breakdownText)}</div>
           </div>
         </div>
 
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span>Stage 6 · GRPO vs Dr. GRPO Advantage (Group G=4)</span>
+            <span>Stage 6 · GRPO vs Dr. GRPO advantage (group G=4)</span>
             <span>mean=${adv.mean} | std=${adv.std}</span>
           </div>
           <div class="grpo-grid">
@@ -895,8 +895,8 @@
                 (r, idx) => `
               <div class="grpo-box">
                 <div><strong>${idx === 0 ? "Yours" : `Peer #${idx}`}</strong> r=${r.toFixed(2)}</div>
-                <div style="color:var(--accent)">GRPO A=${adv.grpo[idx]}</div>
-                <div style="color:var(--emerald)">Dr.GRPO=${adv.drGrpo[idx]}</div>
+                <div style="color:var(--p-accent)">GRPO A=${adv.grpo[idx]}</div>
+                <div style="color:var(--p-good)">Dr.GRPO=${adv.drGrpo[idx]}</div>
               </div>
             `
               )
@@ -1010,7 +1010,7 @@
             <span class="check-badge">REJECTED</span>
             <div>
               <strong>Edit rejected before git diff</strong>
-              <div style="color:var(--text-secondary);font-size:12px;margin-top:3px;">${escapeHtml(applied.error)}</div>
+              <div style="color:var(--p-muted);font-size:12.5px;margin-top:3px;">${escapeHtml(applied.error)}</div>
             </div>
           </div>
           <div class="trace-stage">
@@ -1113,8 +1113,8 @@
                 <tr>
                   <td><strong>1.5B Run #2 (Colab T4)</strong></td>
                   <td><code>binary + Dr.GRPO, lr=2e-5, beta=0.001, G=8, mu=2</code></td>
-                  <td style="color:var(--emerald)"><strong>72.6% (+11)</strong></td>
-                  <td style="color:var(--emerald)"><strong>65.9% (+11)</strong></td>
+                  <td style="color:var(--p-good)"><strong>72.6% (+11)</strong></td>
+                  <td style="color:var(--p-good)"><strong>65.9% (+11)</strong></td>
                 </tr>
                 <tr>
                   <td><strong>7B MBPP+ Slice (Kaggle)</strong></td>
@@ -1128,38 +1128,38 @@
 
           <div class="lab-card">
             <div class="lab-card-head">
-              <h3 class="lab-card-title">4-Gate Data Lab Funnel (<code>05_curate_kodcode.py</code>)</h3>
+              <h3 class="lab-card-title">4-Gate Data Lab funnel (<code>05_curate_kodcode.py</code>)</h3>
             </div>
             <div>
               <div><strong>Raw KodCode-Light-RL-10K:</strong> 10,000 tasks</div>
               <div class="bar-track"><div class="bar-fill" style="width:100%"></div></div>
             </div>
             <div>
-              <div><strong>Gates 1 &amp; 2 (Stdlib Hygiene + EvalPlus Decontamination):</strong> 6,062 passed (3,196 overlaps dropped!)</div>
+              <div><strong>Gates 1 &amp; 2 (Stdlib hygiene + EvalPlus decontamination):</strong> 6,062 passed (3,196 overlaps dropped)</div>
               <div class="bar-track"><div class="bar-fill" style="width:60.6%"></div></div>
             </div>
             <div>
-              <div><strong>Gate 3 (Canonical Execution in Sandbox):</strong> 394 / 400 passed (6 broken references caught)</div>
-              <div class="bar-track"><div class="bar-fill is-emerald" style="width:98.5%"></div></div>
+              <div><strong>Gate 3 (Canonical execution in sandbox):</strong> 394 / 400 passed (6 broken references caught)</div>
+              <div class="bar-track"><div class="bar-fill is-good" style="width:98.5%"></div></div>
             </div>
             <div>
-              <div><strong>Gate 4 (pass@4 Goldilocks Band):</strong> 89 goldilocks / 48 too_easy / 63 too_hard</div>
-              <div class="bar-track"><div class="bar-fill is-amber" style="width:44.5%"></div></div>
+              <div><strong>Gate 4 (pass@4 Goldilocks band):</strong> 89 goldilocks / 48 too_easy / 63 too_hard</div>
+              <div class="bar-track"><div class="bar-fill is-accent" style="width:44.5%"></div></div>
             </div>
           </div>
         </div>
 
         <div class="lab-card">
           <div class="lab-card-head">
-            <h3 class="lab-card-title">Interactive GRPO vs Dr. GRPO Advantage Calculator</h3>
-            <span class="lab-note">Edit rewards [0.0..1.0] for 4 rollouts to see why all-0 or all-1 groups produce zero gradient!</span>
+            <h3 class="lab-card-title">Interactive GRPO vs Dr. GRPO advantage calculator</h3>
+            <span class="lab-note">Edit rewards [0.0..1.0] for 4 rollouts to see why all-0 or all-1 groups produce zero gradient.</span>
           </div>
           <div class="lab-controls">
             <label class="field-inline">r1: <input class="input-sm grpo-r" type="number" step="0.1" min="0" max="1" value="1.0" style="width:72px"></label>
             <label class="field-inline">r2: <input class="input-sm grpo-r" type="number" step="0.1" min="0" max="1" value="0.0" style="width:72px"></label>
             <label class="field-inline">r3: <input class="input-sm grpo-r" type="number" step="0.1" min="0" max="1" value="0.0" style="width:72px"></label>
             <label class="field-inline">r4: <input class="input-sm grpo-r" type="number" step="0.1" min="0" max="1" value="0.0" style="width:72px"></label>
-            <button class="preset-btn" id="grpoPresetTie" type="button">Test 0/4 Tie (Zero Gradient)</button>
+            <button class="preset-btn" id="grpoPresetTie" type="button">Test 0/4 tie (zero gradient)</button>
             <button class="preset-btn" id="grpoPresetMix" type="button">Test 1/4 Goldilocks</button>
           </div>
           <div id="grpoCalcOut"></div>
@@ -1174,9 +1174,9 @@
       document.getElementById("grpoCalcOut").innerHTML = `
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span>Group Mean = ${res.mean} | Group Std = ${res.std}</span>
-            <span class="check-badge" style="background:${res.zeroGradient ? "var(--coral-soft)" : "var(--emerald-soft)"};color:${res.zeroGradient ? "var(--coral)" : "var(--emerald)"}">
-              ${res.zeroGradient ? "ZERO GRADIENT (Wasted Rollout!)" : "ACTIVE POLICY GRADIENT"}
+            <span>Group mean = ${res.mean} | Group std = ${res.std}</span>
+            <span class="check-badge" style="background:${res.zeroGradient ? "var(--p-bad-bg)" : "var(--p-good-bg)"};color:${res.zeroGradient ? "var(--p-bad)" : "var(--p-good)"}">
+              ${res.zeroGradient ? "ZERO GRADIENT (Wasted rollout)" : "ACTIVE POLICY GRADIENT"}
             </span>
           </div>
           <div class="grpo-grid">
@@ -1185,8 +1185,8 @@
                 (r, idx) => `
               <div class="grpo-box">
                 <div><strong>Rollout #${idx + 1}</strong> r=${r.toFixed(2)}</div>
-                <div style="color:var(--accent)">GRPO (r-μ)/σ = ${res.grpo[idx]}</div>
-                <div style="color:var(--emerald)">Dr.GRPO (r-μ) = ${res.drGrpo[idx]}</div>
+                <div style="color:var(--p-accent)">GRPO (r-μ)/σ = ${res.grpo[idx]}</div>
+                <div style="color:var(--p-good)">Dr.GRPO (r-μ) = ${res.drGrpo[idx]}</div>
               </div>
             `
               )
