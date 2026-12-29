@@ -1,0 +1,545 @@
+{
+  "lessons": [
+    {
+      "id": "10-swe-bm25-loc",
+      "stage": 8,
+      "stageLabel": "SWE Localization",
+      "flowArtifactOut": "selected_files + snippets",
+      "title": "Non-Oracle SWE Localization & BM25 Retrieval",
+      "subtitle": "How `09_swebench_7b_predict.py` localizes buggy files across Django/SymPy/Requests without reading oracle diffs (`patch`, `test_patch`, `FAIL_TO_PASS`).",
+      "primaryFile": "scripts/09_swebench_7b_predict.py",
+      "whyItMatters": "Real SWE-bench evaluation is strictly non-oracle: your model only sees the GitHub issue text and the repo at `base_commit`. Pure-Python BM25 + Turn 1 LLM JSON selection fits inside 16K context on Qwen 7B with zero Docker or embedding-model overhead.",
+      "flowIn": "GitHub `problem_statement` + repo checked out at `base_commit`",
+      "flowOut": "Top 3 selected `.py` files + symbol-centered context windows (<= 16K chars)",
+      "sections": [
+        {
+          "id": "swe-bm25",
+          "title": "Tokenizer, Query Hints & Pure-Python BM25 Ranker",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 37,
+          "endLine": 197
+        },
+        {
+          "id": "swe-windows",
+          "title": "Symbol-Anchored Context Window Extractor",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 200,
+          "endLine": 246
+        },
+        {
+          "id": "swe-loc-prompt",
+          "title": "Turn 1 Localization Prompt & JSON Fallback Parser",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 388,
+          "endLine": 442
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 72},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 89},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 129},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 157},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 185},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 191},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 388},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 414},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 200}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 37,
+          "endLine": 57,
+          "title": "Repo Crawl Exclusions & Code Stopwords",
+          "category": "swe_harness",
+          "importance": "context",
+          "inlineHint": "Skips .git/venv/docs noise and filters common issue filler words",
+          "what": "Defines `SKIP_DIRS` (build/cache/docs directories) and `STOPWORDS` (common English + Python keywords like `error`, `bug`, `self`, `return`).",
+          "why": "Indexing `docs/` or common Python tokens (`self`, `return`, `none`) swamps BM25 TF-IDF weights and wastes time scanning irrelevant files.",
+          "breaksIf": "Indexing `.git` or `docs` slows repo scanning and ranks documentation snippets ahead of source code."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 59,
+          "endLine": 70,
+          "title": "Edit Hint Regexes & `EditBlock` Struct",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Matches FILE: headers or bare repo paths and represents SEARCH/REPLACE edits",
+          "what": "Compiles regex patterns for `FILE: ...` headers and inline `.py` paths, and defines the `EditBlock(file_path, search, replace)` dataclass.",
+          "why": "7B models often wrap `FILE: path/to/file.py` in Markdown headings (`### **FILE: path/to/file.py**`); tolerant header regexes prevent silent parsing drops.",
+          "breaksIf": "Matching only exact unformatted `FILE:` lines drops valid patches whenever the model adds bold markdown."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 72,
+          "endLine": 86,
+          "title": "CamelCase + Snake_Case Code Tokenizer",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Splits QuerySet -> ['queryset', 'query', 'set'] so prose matches class names",
+          "what": "Extracts code identifiers and splits both full tokens AND CamelCase/digit subwords (`[A-Z]?[a-z]+`), dropping stopwords.",
+          "why": "GitHub issues mention prose words like `'query set'` or `'http response'` while Python defines `QuerySet` or `HttpResponse`. Subword splitting bridges natural language and PascalCase identifiers!",
+          "breaksIf": "Splitting only on whitespace misses identifier matches inside `django.db.models.QuerySet`."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 89,
+          "endLine": 107,
+          "title": "Traceback Path & Symbol Hint Extractor",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Pulls .py paths, dotted module paths, and backticked/CamelCase/snake symbols",
+          "what": "Extracts explicit `.py` filenames, converts dotted imports (`a.b.c` -> `a/b/c.py`), and collects up to 25 unique CamelCase/snake_case symbols from the issue text.",
+          "why": "Stack traces and dotted module references inside GitHub issues are the highest-precision non-oracle localization signals available.",
+          "breaksIf": "Treating `problem_statement` purely as a bag of words loses explicit `django/db/models/sql/query.py` traceback signals."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 110,
+          "endLine": 126,
+          "title": "Bounded Repo Python File Inventory",
+          "category": "swe_harness",
+          "importance": "context",
+          "inlineHint": "Walks checked-out repo skipping hidden dirs and huge (>250 KB) generated files",
+          "what": "Recursively collects relative `.py` paths under `repo_dir`, skipping `SKIP_DIRS`, hidden folders, and files over 250 KB.",
+          "why": "Skipping massive auto-generated lookup tables (>250 KB) keeps BM25 fast and prevents oversized generated blobs from blowing up prompts.",
+          "breaksIf": "Reading megabyte-sized generated parser tables stalls BM25 and saturates context windows."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 129,
+          "endLine": 183,
+          "title": "Pure-Python BM25 Scoring Engine",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Okapi BM25 (k1=1.5, b=0.75) with 3x file-path weighting & zero extra deps",
+          "what": "Computes document frequencies and BM25 scores (`k1=1.5, b=0.75`), repeating path tokens 3x (`tokenize_code(rel) * 3`) and capping query term frequency (`min(qf, 3)`).",
+          "why": "3x path weighting prioritizes files whose module/file names match the issue description; capping `qf` stops repeated stack-trace boilerplate from dominating IDF.",
+          "breaksIf": "Requiring dense vector embeddings or Pyserini/Java adds massive Kaggle setup friction for modest repos."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 156,
+          "endLine": 160,
+          "title": "3x File-Path Token Boosting",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Repeats tokenized file path 3x ahead of file body tokens",
+          "what": "Builds `doc_tokens` by repeating `tokenize_code(rel)` 3 times before appending file contents.",
+          "why": "A file named `sql/compiler.py` strongly implies query-compilation bugs even if the word `compiler` appears fewer times inside the body.",
+          "breaksIf": "Treating path and body equally lets long utility files outrank concise target modules."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 173,
+          "endLine": 183,
+          "title": "Okapi BM25 Length Normalization & IDF Math",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Normalizes term frequency against avgdl and dampens high-frequency query terms",
+          "what": "Computes length-normalized term factor `norm = k1*(1 - b + b*(dl/avgdl))`, BM25 `idf`, and caps query repeat contribution with `min(qf, 3)`.",
+          "why": "Length normalization keeps 2,000-line monolith files from automatically crushing focused 120-line modules just because they have more raw tokens.",
+          "breaksIf": "Raw term-count scoring without `avgdl` normalization always biases toward giant files."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 184,
+          "endLine": 197,
+          "title": "Explicit Hint Boost & Test-File De-Prioritization",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "+6.0 boost for traceback paths; 0.25x penalty so source beats test files",
+          "what": "Adds `+6.0` for matching explicit issue file/module hints, then multiplies test paths (`tests/`, `test_*.py`) by `0.25` before returning top-`k`.",
+          "why": "Issues almost always paste failing test snippets! Without `score *= 0.25` on test files, BM25 ranks `tests/test_foo.py` #1 instead of the buggy `pkg/foo.py` implementation!",
+          "breaksIf": "Without penalizing test directories, the model tries to patch test files instead of fixing the library source bug.",
+          "interviewTip": "In non-oracle SWE retrieval, always down-weight `tests/` paths because issue tracebacks heavily repeat test filenames and test assertions."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 200,
+          "endLine": 246,
+          "title": "Symbol-Anchored Context Window Slicer",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Keeps top 30 import lines + +/-45 line windows around issue symbols",
+          "what": "Returns full short files (`<= max_lines`); for long Django/SymPy files, preserves top-30 header lines plus merged `±45`-line windows around symbol hits (or top `def`/`class` defs), marking gaps explicitly.",
+          "why": "Large repo files span 1,500+ lines and overflow Qwen 7B's 7K token prompt budget. Symbol-anchored windows feed the model exact editable code around the bug plus imports!",
+          "breaksIf": "Truncating blindly at line 200 hides bugs located at line 950 of `query.py`."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 211,
+          "endLine": 220,
+          "title": "Import Header Retention & Symbol Hit Scanning",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Preserves lines 0..29 imports and locates lines mentioning issue symbols",
+          "what": "Locks lines `0..29` into `keep`, then records every line index containing any extracted symbol (`len >= 3`).",
+          "why": "Keeping top imports ensures the model knows what classes/helpers are already imported before editing a function at line 800.",
+          "breaksIf": "Omitting top imports causes the model to hallucinate duplicate imports or undefined references."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 236,
+          "endLine": 245,
+          "title": "Explicit Omission Boundary Markers",
+          "category": "prompt",
+          "importance": "core",
+          "inlineHint": "Emits '# ... (N lines omitted) ...' at non-contiguous window jumps",
+          "what": "Inserts clear comment markers whenever sorted line indices skip lines so the LLM knows two windows are separated.",
+          "why": "Without explicit gap markers, two adjacent context windows look like consecutive lines—causing the model to write an invalid `SEARCH` block spanning across the deleted gap!",
+          "breaksIf": "Merging disjoint snippets silently tricks the LLM into building impossible multi-window `SEARCH` blocks."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 388,
+          "endLine": 412,
+          "title": "Turn 1 Non-Oracle Localization Prompt",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Strict JSON contract over top-12 BM25 paths with matching preview lines",
+          "what": "Prompts Qwen 7B with the GitHub issue and top-12 BM25 files (each annotated with its first symbol-matching line preview) requesting strict JSON: `{\"files\": [...], \"symbols\": [...]}`.",
+          "why": "Showing a 1-line `[line 412: def resolve_lookup(...)]` preview lets the 7B model verify which candidate file actually holds the buggy symbol before committing context tokens to reading full snippets.",
+          "breaksIf": "Dumping 12 full files in one turn overflows 7K tokens; showing bare filenames without previews forces blind guessing."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 414,
+          "endLine": 442,
+          "title": "Validated File Selection with BM25 Fallback",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Verifies LLM paths actually exist on disk at base_commit; backfills via BM25",
+          "what": "Parses JSON from Turn 1 output, verifies every chosen path exists inside `repo_dir`, extracts extra search `symbols`, and backfills up to `max_files=3` from BM25 if invalid or empty.",
+          "why": "7B models occasionally hallucinate plausible filenames (`django/utils/fix.py`) or break JSON syntax. Checking `os.path.isfile` and tracking `used_fallback` keeps the pipeline resilient and observable.",
+          "breaksIf": "Trusting unvalidated LLM file paths crashes downstream file-reading or wastes Turn 2 on empty context."
+        }
+      ]
+    },
+    {
+      "id": "11-swe-patch-repair",
+      "stage": 8,
+      "stageLabel": "SWE Patch & Repair",
+      "flowArtifactOut": "model_patch (git diff)",
+      "title": "SWE Patch Prompt, SEARCH/REPLACE & Self-Repair",
+      "subtitle": "How `09_swebench_7b_predict.py` instructs minimal `SEARCH/REPLACE` edits, validates `ast.parse`, runs Turn 2 automatic self-repair, and captures clean `git diff`.",
+      "primaryFile": "scripts/09_swebench_7b_predict.py",
+      "whyItMatters": "Having an LLM generate raw unified `git diff` headers (`@@ -124,7 +124,9 @@`) fails >60% of the time on line-number math. `SEARCH/REPLACE` blocks + deterministic edit application + `ast.parse` + 1 repair turn produces guaranteed-applicable `git diff`s.",
+      "flowIn": "Selected files' context snippets + GitHub issue",
+      "flowOut": "`predictions.jsonl` (`instance_id`, `model_name_or_path`, `model_patch`)",
+      "sections": [
+        {
+          "id": "swe-patch-prompt",
+          "title": "Turn 2 SEARCH/REPLACE Patch Prompt",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 445,
+          "endLine": 470
+        },
+        {
+          "id": "swe-apply-edits",
+          "title": "SEARCH/REPLACE Parser, Matcher & AST Syntax Gate",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 249,
+          "endLine": 356
+        },
+        {
+          "id": "swe-rollout-repair",
+          "title": "2-Turn Rollout, Self-Repair Loop & Git Diff Capture",
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 582,
+          "endLine": 663
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 445},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 458},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 249},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 293},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 326},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 346},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 588},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 611},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 615},
+        {"filePath": "scripts/09_swebench_7b_predict.py", "line": 629}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 445,
+          "endLine": 457,
+          "title": "Strict SEARCH/REPLACE Prompt Format",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Teaches exact FILE + SEARCH/=======/REPLACE delimiters instead of raw diffs",
+          "what": "Instructs the model to emit `FILE: path/to/file.py` followed by `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` blocks.",
+          "why": "LLMs are notoriously bad at counting unified diff hunk offsets (`@@ -412,6 +412,8 @@`), causing `git apply` rejections! `SEARCH/REPLACE` lets the model quote exact source lines and let Python compute the real `git diff`.",
+          "breaksIf": "Asking a 7B model for raw unified `git diff` yields corrupt hunk line counts that Docker's `git apply` immediately rejects.",
+          "interviewTip": "Never ask small/medium models to compute unified diff line-offset headers; output `SEARCH/REPLACE` blocks and let `git diff` produce a guaranteed-valid patch."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 458,
+          "endLine": 470,
+          "title": "Anti-Omission & Verbatim Context Prompt Rules",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Explicitly bans copying '# ... lines omitted ...' markers into SEARCH blocks",
+          "what": "Enforces three hard rules (minimal edits, verbatim SEARCH, never copy omission markers) and appends labeled `#### FILE:` snippets.",
+          "why": "Because `extract_relevant_windows` inserts `# ... (N lines omitted) ...` placeholders, models sometimes copy those markers straight into `SEARCH` blocks unless explicitly warned!",
+          "breaksIf": "Without banning omission markers, edits fail verbatim matching against the unmodified repository file."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 249,
+          "endLine": 290,
+          "title": "Stateful Multi-Block SEARCH/REPLACE Parser",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Supports multiple edits per file and single-file default target",
+          "what": "Scans response lines tracking `current_file` (defaulting to `default_files[0]` if only 1 file was shown) and parses every `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` triplet into `EditBlock`s.",
+          "why": "Allows editing multiple spots across one or several files cleanly while keeping `replace=''` valid for line deletions.",
+          "breaksIf": "Assuming one block per response breaks multi-hunk fixes."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 257,
+          "endLine": 267,
+          "title": "Tolerant `FILE:` Header Tracking",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Strips leading ./ and handles Markdown bolding or inline .py headers",
+          "what": "Matches `FILE:` headings and bare `.py` path headers, updating `current_file` cleanly.",
+          "why": "Models often omit repeating `FILE:` before a second edit block on the same file, or decorate headers with `**FILE:**`.",
+          "breaksIf": "Requiring strict unformatted `FILE:` on every block drops secondary edits."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 268,
+          "endLine": 288,
+          "title": "Delimiter State Machine (`SEARCH` -> `=======` -> `REPLACE`)",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Captures exact indentation without stripping leading spaces inside blocks",
+          "what": "Accumulates raw `search_lines` until `=======`, then raw `replace_lines` until `>>>>>>> REPLACE`, preserving exact indentation.",
+          "why": "Notice only the delimiter check calls `.strip()`—never the Python body lines—so indentation stays intact!",
+          "breaksIf": "Calling `.strip()` on `search_lines` corrupts Python indentation and breaks verbatim matching."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 293,
+          "endLine": 323,
+          "title": "Unambiguous Match & Whitespace Fallback Engine",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Requires count==1; rejects ambiguous (cnt>1) or empty SEARCH; falls back on trailing whitespace",
+          "what": "Accepts exact match iff `content.count(search) == 1`; rejects empty or ambiguous (`cnt > 1`) blocks with actionable error strings; retries matching with line-end `.rstrip()` while still enforcing uniqueness (`len(matches) == 1`).",
+          "why": "Silently replacing the *first* match of a common line like `return None` causes catastrophic mis-edits. Actionable error strings feed directly into Turn 2 self-repair!",
+          "breaksIf": "Using `content.replace(search, replace, 1)` unconditionally patches the wrong occurrence when `cnt > 1`!"
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 295,
+          "endLine": 302,
+          "title": "Exact Uniqueness Guard (`count == 1` vs `cnt > 1`)",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Fast-fails empty or multi-match SEARCH blocks with repair instructions",
+          "what": "Rejects blank SEARCH blocks, applies immediately if `content.count(search) == 1`, and rejects `cnt > 1` telling the model to include more surrounding lines.",
+          "why": "Returning `'Ambiguous SEARCH block (cnt matches); include more surrounding context'` gives the Turn 2 repair prompt an exact actionable fix.",
+          "breaksIf": "Replacing only the first occurrence silently corrupts files when a short snippet appears in two methods."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 304,
+          "endLine": 318,
+          "title": "Trailing-Whitespace-Tolerant Fallback Match",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Compares rstrip() line windows while still requiring len(matches) == 1",
+          "what": "Slides an `n`-line window comparing `.rstrip()` lines; applies replacement iff exactly 1 window matches, preserving trailing newline.",
+          "why": "LLMs frequently drop trailing spaces on blank lines inside `SEARCH` blocks; this rescues harmless trailing-whitespace drift safely.",
+          "breaksIf": "Without `.rstrip()` fallback, models fail verbatim match whenever an original file line has trailing spaces."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 326,
+          "endLine": 345,
+          "title": "Atomic In-Memory Multi-Edit Application",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Applies all blocks into modified{} in memory before touching disk",
+          "what": "Validates every file path exists at `base_commit` and stages cumulative edits in `modified: dict[str, str]` without writing partial changes to disk yet.",
+          "why": "If block #2 fails in a 2-block patch, the repo working tree stays untouched.",
+          "breaksIf": "Writing block #1 to disk before checking block #2 leaves partial broken edits if validation fails."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 346,
+          "endLine": 356,
+          "title": "Pre-Diff Python AST Syntax Gate & Commit to Working Tree",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Blocks SyntaxError patches via ast.parse BEFORE writing files or capturing git diff",
+          "what": "Runs `ast.parse(code)` on every modified `.py` file; only if all files parse cleanly does it flush them to disk.",
+          "why": "Indented replacement lines often break Python indentation! Catching `SyntaxError` with exact `lineno` feeds an immediate repair signal back to Qwen 7B.",
+          "breaksIf": "Emitting syntactically invalid patches wastes Docker container build/test cycles on guaranteed failures."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 582,
+          "endLine": 614,
+          "title": "End-to-End Task Checkout, Localization & Edit Rollout",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Checks out base_commit cleanly, runs BM25 -> Turn 1 Loc -> Turn 2 Patch",
+          "what": "Checks out `base_commit`, ranks files via BM25, generates Turn 1 selection, slices up to 16K chars of symbol windows, generates Turn 2 edits, and calls `apply_edits_in_repo`.",
+          "why": "Strict `finally: reset_repo_clean(repo_dir)` guarantees every SWE-bench task starts and ends on a spotless `base_commit`.",
+          "breaksIf": "Leaving dirty edits in the cached repo checkout leaks one task's bug fix into another task from the same repo!"
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 615,
+          "endLine": 633,
+          "title": "Automatic Turn 2 Self-Repair & `git diff` Capture",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Appends exact apply/SyntaxError failure message into conversation for 1 retry",
+          "what": "When `apply_edits_in_repo` fails, resets the repo, appends assistant output + a targeted `repair_msg` explaining the exact error (`msg`), regenerates, re-applies, and captures `git diff` (rejecting empty diffs).",
+          "why": "Giving the model exact failure feedback (`Ambiguous SEARCH block (2 matches)` or `SyntaxError at line 312`) recovers malformed edits cleanly without oracle test info!",
+          "breaksIf": "Discarding failed edits without a repair turn loses solvable tasks over trivial whitespace or indentation slips."
+        },
+        {
+          "filePath": "scripts/09_swebench_7b_predict.py",
+          "startLine": 634,
+          "endLine": 663,
+          "title": "Non-Oracle Prediction & Diagnostic Trace Streaming",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Flushes SWE-bench JSONL + separate trace JSONL per task for --resume safety",
+          "what": "Writes standard SWE-bench `predictions.jsonl` (`instance_id`, `model_name_or_path`, `model_patch`) alongside rich `*_trace.jsonl` (`loc_fallback`, `repaired`, `diff_chars`, `elapsed_s`) and flushes after every task.",
+          "why": "Separating submission JSONL from rich trace telemetry keeps `swebench.harness.run_evaluation` happy while letting you inspect localization fallback rates and self-repair efficacy.",
+          "breaksIf": "Buffering writes until the end loses hours of Kaggle GPU predictions on session timeout."
+        }
+      ]
+    },
+    {
+      "id": "12-swe-docker-grader",
+      "stage": 8,
+      "stageLabel": "Docker Grader",
+      "flowArtifactOut": "resolved_ids summary",
+      "title": "Disk-Safe Batched SWE-bench Docker Grader",
+      "subtitle": "Full `scripts/10_eval_swebench_local.py`: evaluating SWE-bench patches in bounded batches with `--cache_level none`, pre-batch free-disk guardrails, and automatic image pruning.",
+      "primaryFile": "scripts/10_eval_swebench_local.py",
+      "whyItMatters": "SWE-bench Docker images for Django/SymPy/Matplotlib are gigabytes each. On a local laptop with ~45 GB free disk, running all tasks at once fills `/` to 100% and bricks Docker. Batching + pruning keeps evaluation safe.",
+      "flowIn": "`outputs/swebench_7b_predictions.jsonl` generated on Kaggle/local",
+      "flowOut": "`*_summary.json` (`resolved_ids`, `resolve_rate_pct`, `unresolved_ids`, `error_ids`)",
+      "sections": [
+        {
+          "id": "swe-docker-full",
+          "title": "Complete Module: scripts/10_eval_swebench_local.py",
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 1,
+          "endLine": 195
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 29},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 94},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 109},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 113},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 128},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 146},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 160},
+        {"filePath": "scripts/10_eval_swebench_local.py", "line": 166}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 1,
+          "endLine": 27,
+          "title": "Disk-Safe Grader Imports & Defaults",
+          "category": "evaluation",
+          "importance": "context",
+          "inlineHint": "Configures default prediction path, SWE-bench_Verified, and report dir",
+          "what": "Imports `shutil`, `subprocess`, `glob`, and defines default paths for predictions and consolidated reports.",
+          "why": "Decoupling prediction generation (Kaggle GPU) from Docker grading (local Linux / Modal) avoids requiring Docker inside cloud GPU notebooks.",
+          "breaksIf": "Trying to install/run Docker inside Kaggle/Colab fails because container-in-container privilege is blocked."
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 29,
+          "endLine": 36,
+          "title": "Disk Space Monitor & Docker Prune Helpers",
+          "category": "swe_harness",
+          "importance": "core",
+          "inlineHint": "Measures free GiB on / and runs container + image prune -af",
+          "what": "Computes free disk space via `shutil.disk_usage(path)` and runs `docker container prune -f` + `docker image prune -af`.",
+          "why": "SWE-bench builds per-instance/per-env images that quickly accumulate 30–80 GB if left unpruned.",
+          "breaksIf": "Filling root `/` to 100% crashes both Docker daemon and desktop/IDE sessions."
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 38,
+          "endLine": 59,
+          "title": "Prediction Loader & Harness Report Locator",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Finds swebench.harness.run_evaluation JSON summary across versions",
+          "what": "Loads JSONL predictions and searches `report_dir` / `ROOT_DIR` (sorted by mtime) for the JSON report emitted by `swebench`.",
+          "why": "Different versions of the `swebench` package write `<model>.<run_id>.json` either to `--report_dir` or project root; checking both makes aggregation reliable.",
+          "breaksIf": "Hardcoding one filename silently misses batch resolution counts."
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 61,
+          "endLine": 97,
+          "title": "Empty-Patch Filtering & Dependency Checks",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Skips empty patches before Docker spin-up while counting them in denominator",
+          "what": "Verifies `swebench` is installed, slices `--limit`, and separates `non_empty` patches from `empty_ids`.",
+          "why": "Spinning up multi-GB Docker containers just to evaluate an empty diff wastes minutes per task; skipping them in Docker while keeping `total = len(preds)` preserves an honest resolve rate!",
+          "breaksIf": "Dropping `empty_ids` from the denominator artificially inflates `resolve_rate_pct`!"
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 99,
+          "endLine": 127,
+          "title": "Pre-Batch Disk Guardrail & Batch Splitting",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Splits patches into size-5 batches and aborts safely if / drops below 14 GiB",
+          "what": "Splits `non_empty` into batches (default 5), checks `free_gb('/') >= min_free_gb` (14.0 GiB) before each batch, prunes Docker if low, and raises `RuntimeError` cleanly if still unsafe.",
+          "why": "Pre-checking free space *before* pulling a fresh Docker image prevents out-of-disk corruption mid-container build.",
+          "breaksIf": "Letting a batch start with 4 GB free leaves partial corrupted Docker layers and hangs the host.",
+          "interviewTip": "Always budget Docker cache size explicitly (`--cache_level none --clean True` + pre-batch disk checks) when grading SWE-bench on constrained hardware."
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 128,
+          "endLine": 163,
+          "title": "Official SWE-bench Harness Subprocess + Post-Batch Prune",
+          "category": "swe_harness",
+          "importance": "critical",
+          "inlineHint": "Invokes swebench.harness.run_evaluation (--cache_level none --clean True) or --modal",
+          "what": "Invokes `python -m swebench.harness.run_evaluation` per batch (`--max_workers 1`, `--cache_level none --clean True` locally or `--modal true` remotely), collects batch IDs, and prunes images immediately.",
+          "why": "`swebench.harness.run_evaluation` injects the hidden oracle `test_patch` inside an isolated repo container, verifies `FAIL_TO_PASS` tests flip to pass AND `PASS_TO_PASS` regressions don't break, and cleans up right away.",
+          "breaksIf": "Using `--cache_level instance` locally caches every instance image (~2–5 GB each) until disk exhaustion."
+        },
+        {
+          "filePath": "scripts/10_eval_swebench_local.py",
+          "startLine": 164,
+          "endLine": 195,
+          "title": "Consolidated SWE-bench Resolution Report",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Computes honest resolve_rate_pct over ALL evaluated tasks and saves JSON",
+          "what": "Aggregates `resolved_ids`, `unresolved_ids`, `error_ids`, and `empty_patch_ids` across all batches, computes `resolve_rate_pct` over `total`, and writes `<run_id>_summary.json`.",
+          "why": "Produces a single auditable artifact ready for comparing Baseline Qwen 7B vs future SWE-RL fine-tuned Qwen 7B!",
+          "breaksIf": "Reporting per-batch numbers without merging leaves no clean end-to-end baseline artifact."
+        }
+      ]
+    }
+  ]
+}

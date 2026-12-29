@@ -1,0 +1,173 @@
+{
+  "lessons": [
+    {
+      "id": "02-extractor-ast",
+      "stage": 2,
+      "stageLabel": "AST Extractor",
+      "flowArtifactOut": "ExtractionResult",
+      "title": "Code Extraction & Structural AST Gate",
+      "subtitle": "Full `gym_env/extractor.py`: regex block parsing, truncated fence recovery, `ast.parse` syntax checking, and entry-point verification.",
+      "primaryFile": "gym_env/extractor.py",
+      "whyItMatters": "Before executing untrusted LLM output in a subprocess, a fast zero-execution structural gate filters empty responses, syntax errors, and renamed functions—and smartly selects the final corrected code block when a model drafts multiple blocks.",
+      "flowIn": "Raw LLM completion text + optional expected `entry_point` name",
+      "flowOut": "`ExtractionResult(code, had_code_block, syntax_ok, has_entry_point, error)`",
+      "sections": [
+        {
+          "id": "extractor-full",
+          "title": "Complete Module: gym_env/extractor.py",
+          "filePath": "gym_env/extractor.py",
+          "startLine": 1,
+          "endLine": 102
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "gym_env/extractor.py", "line": 7},
+        {"filePath": "gym_env/extractor.py", "line": 11},
+        {"filePath": "gym_env/extractor.py", "line": 41},
+        {"filePath": "gym_env/extractor.py", "line": 50},
+        {"filePath": "gym_env/extractor.py", "line": 52},
+        {"filePath": "gym_env/extractor.py", "line": 61},
+        {"filePath": "gym_env/extractor.py", "line": 68},
+        {"filePath": "gym_env/extractor.py", "line": 83},
+        {"filePath": "gym_env/extractor.py", "line": 28},
+        {"filePath": "gym_env/extractor.py", "line": 94}
+      ],
+      "annotations": [
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 1,
+          "endLine": 6,
+          "title": "Extractor Module & Imports",
+          "category": "extraction",
+          "importance": "context",
+          "inlineHint": "Uses stdlib ast + re + frozen dataclass; zero third-party deps",
+          "what": "Imports Python's built-in `ast`, `re`, and `dataclass` to implement static extraction with zero external parser dependencies.",
+          "why": "Every RL rollout calls the extractor inside the training loop; pure stdlib AST parsing takes microseconds per completion.",
+          "breaksIf": "Importing heavy tools or executing `exec()` during extraction opens security holes and slows down rollouts."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 7,
+          "endLine": 10,
+          "title": "Closed Markdown Fence Regex",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Non-greedy match over ```python or ```py or bare ``` blocks",
+          "what": "Matches closed triple-backtick code fences tagged with optional `python` or `py` (`DOTALL | IGNORECASE`), capturing the inner body non-greedily (`.*?`).",
+          "why": "Models vary between ```python, ```Python, ```py, and bare ```; non-greedy matching prevents two separate code blocks from merging into one giant broken string containing prose in the middle.",
+          "breaksIf": "Using greedy `.*` across a completion with two code blocks captures all prose between block 1 and block 2, causing an immediate SyntaxError."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 11,
+          "endLine": 14,
+          "title": "Unclosed Truncated Fence Regex",
+          "category": "extraction",
+          "importance": "critical",
+          "inlineHint": "Recovers code if max_new_tokens cuts off the closing ```",
+          "what": "Matches an opening ```python fence up to end-of-string (`$`) when no closing triple-backtick exists.",
+          "why": "During RL rollouts (`max_completion_length=448`), long solutions sometimes hit the token cap right after finishing the function or inside trailing comments. `_UNCLOSED_FENCE_RE` preserves `had_code_block=True` and recovers the code.",
+          "breaksIf": "Without unclosed-fence recovery, truncated outputs fall back to raw completion text including leading prose like 'Here is the solution:' which crashes `ast.parse`."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 17,
+          "endLine": 26,
+          "title": "Immutable ExtractionResult Contract",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Frozen struct separating syntax, fence presence, and entry point",
+          "what": "Defines a frozen dataclass carrying extracted `code`, `had_code_block`, `syntax_ok`, `has_entry_point`, and an optional diagnostic `error`.",
+          "why": "Separating these three booleans lets `rewards.py` assign fine-grained shaped rewards and lets `02_eval_baseline.py` / `06_train_grpo.py` track exact failure rates (`syntax_error_rate` vs `missing_entry_point`).",
+          "breaksIf": "Returning just a string or `None` collapses formatting errors, syntax errors, and missing functions into one opaque failure."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 28,
+          "endLine": 38,
+          "title": "Top-Level Entry-Point AST Walk",
+          "category": "extraction",
+          "importance": "critical",
+          "inlineHint": "Checks tree.body for def / async def / class / assignment matching entry_point",
+          "what": "Iterates over top-level `tree.body` AST nodes to verify that `entry_point` is defined as a function, async function, class, or variable assignment.",
+          "why": "Inspecting `tree.body` (top-level scope only) catches bugs where the model defines the function nested inside another helper or uses a wrong name—without executing a single line of untrusted code.",
+          "breaksIf": "Using a substring check like `f'def {entry_point}' in code` fails on lambdas/assignments (`entry_point = ...`), matches comments, and misses nested local defs.",
+          "interviewTip": "Checking `tree.body` AST nodes verifies symbol definition at module scope safely without running untrusted code."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 41,
+          "endLine": 50,
+          "title": "Multi-Block Extraction Entry",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Collects all non-empty fenced blocks from raw completion",
+          "what": "Guards empty text and extracts all non-empty closed fenced code blocks via `_FENCED_BLOCK_RE.findall(text)`.",
+          "why": "Reasoning-heavy or chatty completions often emit an illustrative pseudocode snippet or partial example before the final implementation.",
+          "breaksIf": "Returning the first match (`search`) grabs an earlier incomplete example or pseudocode block instead of the real final function."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 51,
+          "endLine": 59,
+          "title": "Last-Valid-Block Selection Heuristic",
+          "category": "extraction",
+          "importance": "critical",
+          "inlineHint": "Walks blocks in reverse and picks the last block that ast.parse accepts",
+          "what": "Loops over `reversed(blocks)` and returns the first block that parses cleanly via `ast.parse(block)`; if none parse, returns `blocks[-1]` so downstream logs the SyntaxError.",
+          "why": "If a model writes a solution block and then a pseudo-example/output block below it (not valid Python), `reversed` skips the invalid trailing block and picks the valid solution! And if it wrote a buggy draft then a correction, it picks the correction!",
+          "breaksIf": "Blindly picking `blocks[0]` fails self-corrections; blindly picking `blocks[-1]` breaks whenever the model ends with a fenced example trace like ```1 -> 2 -> 3```.",
+          "interviewTip": "Reverse-iterating fenced blocks for the last `ast.parse`-valid snippet handles both self-corrections and trailing non-Python output fences."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 60,
+          "endLine": 65,
+          "title": "Unclosed Fence & Raw-Code Fallbacks",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Falls back from unclosed fence to raw text (had_code_block=False)",
+          "what": "Checks `_UNCLOSED_FENCE_RE` when no closed blocks exist; if still unmatched, returns raw `text.strip()` with `had_code_block=False`.",
+          "why": "Some raw completions output bare valid Python with no backticks at all. Setting `had_code_block=False` still lets the code run in tests while withholding the +0.05 formatting bonus in `shaped` mode.",
+          "breaksIf": "Requiring backticks strictly would give 0 reward to syntactically valid bare Python functions."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 68,
+          "endLine": 82,
+          "title": "Empty Completion Guard",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Rejects whitespace/empty generations before AST parsing",
+          "what": "Calls `extract_python_code(completion)` and returns an explicit `syntax_ok=False` result if the extracted code string is empty.",
+          "why": "In Python, `ast.parse('')` actually succeeds with an empty module! Explicitly gating empty strings prevents an empty code block from passing syntax checks.",
+          "breaksIf": "Without `if not code:`, an empty ```` ```python\n``` ```` block would pass `ast.parse` and get partial shaped syntax reward (`0.10 + 0.05 = 0.15`)!"
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 83,
+          "endLine": 93,
+          "title": "Zero-Execution Syntax Gate",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Catches SyntaxError + line number without invoking a subprocess",
+          "what": "Parses the extracted code into an AST and captures exact `SyntaxError` message and line number on failure.",
+          "why": "Spawning a Python subprocess takes ~15–40ms; rejecting invalid syntax in-process via `ast.parse` saves huge CPU overhead across thousands of rollouts and produces clean multi-turn feedback.",
+          "breaksIf": "Skipping AST validation forces the sandbox subprocess to spin up just to fail on `IndentationError` or `SyntaxError`."
+        },
+        {
+          "filePath": "gym_env/extractor.py",
+          "startLine": 94,
+          "endLine": 102,
+          "title": "Entry-Point Check & Result Assembly",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Verifies entry_point if specified, returning complete ExtractionResult",
+          "what": "Checks `_has_defined_symbol(tree, entry_point)` when `entry_point` is provided, sets `err`, and returns the populated `ExtractionResult`.",
+          "why": "Allows callers (like KodCode suites or unit tests without a single fixed name) to pass `entry_point=None` while still enforcing syntax validation.",
+          "breaksIf": "Always requiring `entry_point` would break multi-function module tasks or direct script benchmarks."
+        }
+      ]
+    }
+  ]
+}

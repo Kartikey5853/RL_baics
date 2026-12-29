@@ -1,0 +1,168 @@
+{
+  "lessons": [
+    {
+      "id": "09-eval-and-flips",
+      "stage": 7,
+      "stageLabel": "EvalPlus & Diffs",
+      "flowArtifactOut": "eval_report + flip_diff",
+      "title": "Held-Out EvalPlus Benchmark & Flip Diagnostics",
+      "subtitle": "How `02_eval_baseline.py` scores Base vs Plus edge cases and how `07_compare_evals.py` proves genuine RL improvement (`+19 gained / -8 regressed`).",
+      "primaryFile": "scripts/07_compare_evals.py",
+      "whyItMatters": "An aggregate accuracy number can hide regressions or edge-case collapses. Evaluating both `base` and `plus` (adversarial inputs) and diffing task-level flips verifies true coding improvement without prompt cheating.",
+      "flowIn": "Base model OR trained `final_adapter` + untouched `HumanEval+` (`n=164`) / `MBPP+`",
+      "flowOut": "`*_report.jsonl` failure taxonomy + task-level `FAIL->PASS` vs `PASS->FAIL` flips",
+      "sections": [
+        {
+          "id": "evalplus-runner",
+          "title": "EvalPlus Base + Plus Evaluation Loop",
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 127,
+          "endLine": 237
+        },
+        {
+          "id": "compare-evals-full",
+          "title": "Complete Module: scripts/07_compare_evals.py",
+          "filePath": "scripts/07_compare_evals.py",
+          "startLine": 1,
+          "endLine": 79
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/02_eval_baseline.py", "line": 130},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 144},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 180},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 189},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 199},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 211},
+        {"filePath": "scripts/07_compare_evals.py", "line": 29},
+        {"filePath": "scripts/07_compare_evals.py", "line": 44},
+        {"filePath": "scripts/07_compare_evals.py", "line": 60},
+        {"filePath": "scripts/07_compare_evals.py", "line": 70}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 127,
+          "endLine": 142,
+          "title": "EvalPlus Ground-Truth & MBPP Oracle Loading",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Loads HumanEval+ (164) or MBPP+ (378) + cached expected groundtruth",
+          "what": "Selects `HumanEval+` or `MBPP+`, computes dataset hash, and caches `expected_output` via `get_groundtruth` (passing `MBPP_OUTPUT_NOT_NONE_TASKS`).",
+          "why": "EvalPlus expands original HumanEval tests by ~80x with adversarial edge-case inputs (`Plus` tests)—catching subtle bugs like `isinstance(x, int)` matching `bool` in `HumanEval/22`!",
+          "breaksIf": "Evaluating only on 3–10 base HumanEval asserts inflates scores and hides boundary bugs."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 143,
+          "endLine": 152,
+          "title": "Apples-to-Apples Model / LoRA Loader",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Matches base quantization/fp16 mode when mounting --lora-dir",
+          "what": "Loads base model (4-bit or fp16/bf16) and attaches `--lora-dir` via `PeftModel.from_pretrained` in `.eval()` mode.",
+          "why": "Notice our strict Colab Rule: Run #2 trained `--no-4bit` (`fp16`), so we evaluated `baseline_fp16` (`59.1%`) AND `grpo_1.5b_binary_tuned` (`65.9%`) in `--no-4bit` so quantization never confounds the delta!",
+          "breaksIf": "Comparing a 4-bit baseline against an fp16 LoRA checkpoint conflates precision differences with RL gains."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 153,
+          "endLine": 179,
+          "title": "Deterministic Rollout & Normalization",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Generates 1 greedy completion per problem and extracts/normalizes code",
+          "what": "Formats prompt via chat template, generates deterministically (`do_sample=False`), detects `hit_token_limit`, and runs `prepare_solution`.",
+          "why": "Deterministic greedy pass@1 keeps the eval ruler completely reproducible across runs.",
+          "breaksIf": "Using temperature > 0 without multiple seeds introduces noisy eval variance."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 180,
+          "endLine": 197,
+          "title": "Base vs Plus Correctness Verification",
+          "category": "evaluation",
+          "importance": "critical",
+          "inlineHint": "Requires BOTH base_status == PASS and plus_status == PASS for plus_ok",
+          "what": "Runs `evalplus.evaluate.check_correctness` with `base_only=False` and enforces `plus_ok = base_ok and (plus_status == PASS)`.",
+          "why": "Tracking both metrics separately explains whether RL fixed core logic (`Base: 65.9% -> 72.6%`) AND/OR edge cases (`Plus: 59.1% -> 65.9%`).",
+          "breaksIf": "Setting `base_only=True` skips all EvalPlus adversarial edge tests."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 199,
+          "endLine": 210,
+          "title": "Hierarchical Failure Taxonomy Classifier",
+          "category": "evaluation",
+          "importance": "critical",
+          "inlineHint": "Bucketing separates syntax, missing symbol, truncation, edge-case, and base logic errors",
+          "what": "Assigns one clean failure bucket per task in priority order: `passed_plus`, `syntax_error`/`missing_entry_point`, `truncated_at_max_tokens`, `failed_plus_edge_case`, or `failed_base`.",
+          "why": "Inspecting baseline HumanEval+ (`100` passed, `52` failed_base, `8` failed_plus_edge_case, `2` truncated, `2` syntax_error) told us right away that the model needed algorithmic & edge-case improvement, not basic Python syntax training!",
+          "breaksIf": "Lumping all failures into `'failed'` blinds you to whether tokens are truncating or edge cases are failing.",
+          "interviewTip": "Always build an error taxonomy before designing RL rewards—it tells you whether failures are formatting, truncation, edge cases, or logic."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 211,
+          "endLine": 237,
+          "title": "Audit-Ready JSONL Report Writer",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Persists full raw_completion + extracted solution + token counts per task",
+          "what": "Writes full per-task metadata (including `gen_tokens`, `solution`, `raw_completion`) to JSONL and prints summary percentages.",
+          "why": "Saving `raw_completion` enabled `03_inspect_failures.py` to uncover `HumanEval/126` & `HumanEval/143` self-test sabotage, and saving `gen_tokens` proved Colab Run #2 did NOT succeed by verbosity (`167.2 -> 164.3` tokens!).",
+          "breaksIf": "Logging only pass booleans prevents debugging regressions or inspecting token-length hacking."
+        },
+        {
+          "filePath": "scripts/07_compare_evals.py",
+          "startLine": 1,
+          "endLine": 28,
+          "title": "Before/After Eval Comparator Setup",
+          "category": "evaluation",
+          "importance": "context",
+          "inlineHint": "Loads two JSONL eval reports indexed by task_id",
+          "what": "Defines `_load_report` (keyed by `task_id`) and CLI args `--before` / `--after`.",
+          "why": "Keying by `task_id` guarantees safe task-by-task pairing even on partial `--limit` slices.",
+          "breaksIf": "Zipping raw lists breaks whenever one run used `--limit` or reordered tasks."
+        },
+        {
+          "filePath": "scripts/07_compare_evals.py",
+          "startLine": 29,
+          "endLine": 43,
+          "title": "Shared-Task Pass@1 & Token Shift Calculation",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Measures Base delta, Plus delta, and average completion token delta",
+          "what": "Finds overlapping `shared_ids` and computes `Base pass@1`, `Plus pass@1`, and average `gen_tokens` before vs after RL.",
+          "why": "Checking `Avg gen tokens` verifies whether Dr. GRPO stayed concise (`167.2 -> 164.3`) rather than rambling to game length.",
+          "breaksIf": "Ignoring token shift hides reasoning bloat or truncation drift."
+        },
+        {
+          "filePath": "scripts/07_compare_evals.py",
+          "startLine": 44,
+          "endLine": 69,
+          "title": "Task-Level Flip Analysis (`FAIL->PASS` vs `PASS->FAIL`)",
+          "category": "evaluation",
+          "importance": "critical",
+          "inlineHint": "Exposes exact gained (+19) and regressed (-8) tasks behind net +11",
+          "what": "Separates tasks that flipped `False -> True` (`gained`) from tasks that broke `True -> False` (`regressed`) and prints each `task_id` + old/new category.",
+          "why": "A net `+2` (`Run #1`: `+3 gained / -1 regressed`) or net `+11` (`Run #2`: `+19 gained / -8 regressed`) tells you how much churn RL caused vs clean capability gain!",
+          "breaksIf": "Looking only at aggregate `%` misses high-churn instability where RL breaks 15 easy problems while solving 16 new ones.",
+          "interviewTip": "Report flip counts (`+gained / -regressed`) alongside aggregate pass@1 delta to prove policy stability."
+        },
+        {
+          "filePath": "scripts/07_compare_evals.py",
+          "startLine": 70,
+          "endLine": 79,
+          "title": "Failure Taxonomy Shift Table",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Shows exact drop in failed_base (52->43) and truncation (3->1)",
+          "what": "Computes per-category counts before and after RL and prints exact signed deltas across all observed categories.",
+          "why": "In Run #2, `failed_base` dropped `52 -> 43` and `truncated_at_max_tokens` dropped `3 -> 1`—confirming genuine logic + conciseness gains.",
+          "breaksIf": "Skipping taxonomy shift leaves you blind to new failure modes introduced by RL (like syntax spikes)."
+        }
+      ]
+    }
+  ]
+}

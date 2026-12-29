@@ -1,0 +1,303 @@
+{
+  "lessons": [
+    {
+      "id": "05-verifiable-rewards",
+      "stage": 4,
+      "stageLabel": "Verifiable Rewards",
+      "flowArtifactOut": "RewardBreakdown",
+      "title": "Binary vs Shaped Rewards & TRL Adapter",
+      "subtitle": "Full `gym_env/rewards.py`: monotonic shaped rewards capped at 0.80 < 1.00, binary RLVR rewards, cheat zeroing, and TRL `GRPOTrainer` wiring.",
+      "primaryFile": "gym_env/rewards.py",
+      "whyItMatters": "Reward design determines what GRPO actually optimizes. Our ablations proved that shaped rewards help weak cold-start models format code (+2 on Run #1), while pure binary rewards + Dr. GRPO avoid reward-hacking partial credit and gave +11 (+6.8 pp) on Colab Run #2.",
+      "flowIn": "Raw LLM completion + `test_cases` or `test_suite` + `entry_point`",
+      "flowOut": "`RewardBreakdown(reward, status, ...)` or `list[float]` for `GRPOTrainer`",
+      "sections": [
+        {
+          "id": "rewards-full",
+          "title": "Complete Module: gym_env/rewards.py",
+          "filePath": "gym_env/rewards.py",
+          "startLine": 1,
+          "endLine": 186
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "gym_env/rewards.py", "line": 14},
+        {"filePath": "gym_env/rewards.py", "line": 59},
+        {"filePath": "gym_env/rewards.py", "line": 83},
+        {"filePath": "gym_env/rewards.py", "line": 85},
+        {"filePath": "gym_env/rewards.py", "line": 97},
+        {"filePath": "gym_env/rewards.py", "line": 110},
+        {"filePath": "gym_env/rewards.py", "line": 115},
+        {"filePath": "gym_env/rewards.py", "line": 127},
+        {"filePath": "gym_env/rewards.py", "line": 130},
+        {"filePath": "gym_env/rewards.py", "line": 149}
+      ],
+      "annotations": [
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 1,
+          "endLine": 12,
+          "title": "Reward Module Wiring",
+          "category": "reward",
+          "importance": "context",
+          "inlineHint": "Connects extractor.py and sandbox.py into a single scoring contract",
+          "what": "Imports `extract_and_validate` from `extractor.py` and test runners from `sandbox.py`.",
+          "why": "Keeps extraction, safety, and execution decoupled so unit tests and callers only touch `compute_reward` or `make_trl_reward_func`.",
+          "breaksIf": "Mixing reward math inside subprocess runners makes testing reward shapes slow and fragile."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 14,
+          "endLine": 26,
+          "title": "Transparent RewardBreakdown Audit Struct",
+          "category": "reward",
+          "importance": "core",
+          "inlineHint": "Logs every gate boolean and test count alongside float reward",
+          "what": "Frozen dataclass holding `reward`, `status`, `had_code_block`, `syntax_ok`, `has_entry_point`, `passed_count`, `total_count`, and `error_msg`.",
+          "why": "Returning a raw float hides *why* a rollout scored 0.25 vs 0.0. Inspecting `RewardBreakdown` reveals whether failures stem from formatting, syntax, missing symbols, timeouts, or cheats.",
+          "breaksIf": "Training blind on scalar floats makes diagnosing GRPO collapse or reward hacking impossible."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 28,
+          "endLine": 43,
+          "title": "TRL Conversational Completion Normalizer",
+          "category": "rl_training",
+          "importance": "core",
+          "inlineHint": "Handles both plain strings and TRL chat [{'role': 'assistant', 'content': ...}]",
+          "what": "Normalizes completions whether TRL passes raw strings, conversational message lists `[{'content': ...}]`, or dict objects.",
+          "why": "When `dataset['prompt']` is formatted as chat messages (`[{'role': 'user', 'content': ...}]`), TRL `GRPOTrainer` passes completions to reward functions as message lists rather than plain strings!",
+          "breaksIf": "Assuming `completion` is always a `str` crashes `re.findall()` with `TypeError` or silently evaluates `'[{...}]'` as invalid syntax on step 1 of GRPO!"
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 45,
+          "endLine": 57,
+          "title": "Test Count Estimator for Early Exits",
+          "category": "reward",
+          "importance": "context",
+          "inlineHint": "Computes total_count even if syntax fails before sandbox runs",
+          "what": "Counts expected tests from `test_cases` or `extract_test_function_names(test_suite)` so early-exit `RewardBreakdown` records carry accurate denominators.",
+          "why": "Keeps telemetry consistent (`passed_count=0, total_count=5`) even when a syntax error skips the sandbox.",
+          "breaksIf": "Leaving `total_count=0` causes division-by-zero bugs in downstream metrics aggregators."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 59,
+          "endLine": 84,
+          "title": "Reward Entry Point & Structural Extraction",
+          "category": "reward",
+          "importance": "core",
+          "inlineHint": "Validates reward mode ('binary'|'shaped') and runs AST extractor first",
+          "what": "Validates `mode`, computes expected test count, and calls `extract_and_validate(completion, entry_point=entry_point)`.",
+          "why": "Extraction + AST syntax checking runs before spawning any subprocess, keeping failed rollouts ultra-cheap.",
+          "breaksIf": "Accepting typos in `mode` silently falls through to wrong reward branches."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 85,
+          "endLine": 96,
+          "title": "Zero Reward on Syntax Failure",
+          "category": "reward",
+          "importance": "core",
+          "inlineHint": "Invalid Python always receives 0.0 (even if wrapped in ```python```)",
+          "what": "Immediately returns `reward=0.0` and `status='syntax_error'` when `ast.parse` fails.",
+          "why": "Never give formatting credit for broken syntax—otherwise a weak policy learns to emit empty/broken ```python``` fences to farm `+0.05`!",
+          "breaksIf": "Giving partial credit for invalid syntax encourages degenerate formatting-only completions."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 97,
+          "endLine": 109,
+          "title": "Missing Entry-Point Penalty Gate",
+          "category": "reward",
+          "importance": "core",
+          "inlineHint": "Caps missing entry_point at 0.05 (shaped) or 0.0 (binary) without running tests",
+          "what": "Skips sandbox execution when `entry_point` is missing, awarding `0.05` only in `shaped` mode for a valid Python code block (`0.0` in `binary`).",
+          "why": "Running unit tests when the expected function name doesn't even exist wastes subprocess cycles and always fails on `NameError`.",
+          "breaksIf": "Running tests without checking `entry_point` wastes CPU and conflates symbol-naming errors with algorithmic logic errors."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 110,
+          "endLine": 114,
+          "title": "Unified Sandbox Dispatch",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Routes to suite runner (KodCode) or assert runner (EvalPlus/MBPP)",
+          "what": "Dispatches extracted code to `run_python_test_suite` when `test_suite` is supplied, else `run_python_tests`.",
+          "why": "Lets the exact same `compute_reward` and TRL adapter train across EvalPlus-style asserts and KodCode `def test_*()` suites seamlessly.",
+          "breaksIf": "Maintaining separate reward implementations for training and eval invites subtle scoring discrepancies."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 115,
+          "endLine": 126,
+          "title": "Anti-Cheat Hard Zero Override",
+          "category": "security",
+          "importance": "critical",
+          "inlineHint": "Wipes out ALL format/syntax partial credit when blocked_cheat triggers",
+          "what": "Checks `if exec_res.status == 'blocked_cheat':` and immediately forces `reward = 0.0`—stripping away even the `+0.15` AST/fence credit.",
+          "why": "If a cheating completion (`import subprocess` or `sys.exit(0)`) still received `+0.15` shaped syntax credit, it could out-score a genuine buggy attempt that got `0/5` tests (`0.15`) or tie it in advantage!",
+          "breaksIf": "Letting `blocked_cheat` fall through to `shaped` formula grants `+0.15` positive reward to cheat attempts!",
+          "interviewTip": "Always explicitly zero out formatting/syntax rewards on `blocked_cheat` so cheating never retains positive partial credit."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 127,
+          "endLine": 129,
+          "title": "Pure Binary RLVR Mode",
+          "category": "reward",
+          "importance": "critical",
+          "inlineHint": "1.0 iff all tests pass else 0.0 — won +6.8 pp on Colab 1.5B Run #2",
+          "what": "In `binary` mode, assigns `1.0` strictly if `exec_res.status == 'passed'` (100% tests pass), otherwise `0.0`.",
+          "why": "Once the model already formats Python cleanly (Goldilocks baseline pass > 0%), binary RLVR prevents the model from gaming partial-test credit (e.g. hardcoding base cases to farm `0.65 * 0.5`). Paired with Dr. GRPO on Colab, binary jumped HumanEval+ Plus from 59.1% -> 65.9% (+11 tasks)!",
+          "breaksIf": "Using `binary` when the base model passes 0/G rollouts produces zero reward variance -> zero GRPO gradient (which is why Goldilocks curation matters!).",
+          "interviewTip": "Explain when to pick `shaped` (cold start when pass@1 is near 0%) vs `binary` (Goldilocks regime where partial credit introduces reward noise)."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 130,
+          "endLine": 146,
+          "title": "Monotonic Shaped Reward Formula (0.80 Cap)",
+          "category": "reward",
+          "importance": "critical",
+          "inlineHint": "0.10 AST + 0.05 fence + 0.65*frac <= 0.80 < 1.00 full-pass (+0.20 bonus)",
+          "what": "Computes shaped reward: `0.10` (valid AST + entry point) + `0.05` (fenced block) + `0.65 * (passed/total)` + `0.20` all-pass bonus, rounded to 6 decimals.",
+          "why": "Notice the strict gap: even passing 99/100 tests maxes out below `0.80`, whereas solving 100/100 tests jumps by `+0.20` to `1.00`! That strict monotonicity guarantees GRPO always ranks a complete fix strictly above any clever partial cheat.",
+          "breaksIf": "Without the `+0.20` completion cliff, a 9/10 partial hack (`0.90`) sits almost indistinguishable from a true fix (`1.00`) inside noisy group normalization."
+        },
+        {
+          "filePath": "gym_env/rewards.py",
+          "startLine": 149,
+          "endLine": 186,
+          "title": "TRL GRPOTrainer Reward Adapter",
+          "category": "rl_training",
+          "importance": "core",
+          "inlineHint": "Maps dataset columns (test_cases, test_suite, entry_point) per batch completion",
+          "what": "Factory returning `verifiable_code_reward(completions, test_cases, test_suite, entry_point, **kwargs)` compatible with TRL `GRPOTrainer(reward_funcs=...)`.",
+          "why": "TRL broadcasts dataset metadata columns as parallel lists matching `completions` (length `batch_size * num_generations`), and reads `__name__` for TensorBoard/log metric keys (`rewards/verifiable_code_reward_binary`).",
+          "breaksIf": "Setting `remove_unused_columns=True` in `GRPOConfig` drops `test_suite` and `entry_point` before TRL calls this function, causing `None` arguments!"
+        }
+      ]
+    },
+    {
+      "id": "06-coding-gym-env",
+      "stage": 4,
+      "stageLabel": "Coding Gym Loop",
+      "flowArtifactOut": "obs, reward, done",
+      "title": "Stateful Multi-Turn Coding Gym",
+      "subtitle": "Full `gym_env/coding_gym.py`: clean `reset(task) -> step(action)` interface supporting single-turn RLVR and multi-turn self-debugging feedback.",
+      "primaryFile": "gym_env/coding_gym.py",
+      "whyItMatters": "Real coding assistants don't stop after one failing test—they read the sandbox traceback and patch their bug. `CodingGymEnv` cleanly separates single-turn GRPO (`max_turns=1`) from multi-turn self-debugging (`max_turns > 1`) via exact Gymnasium state transitions.",
+      "flowIn": "`CodingTask` + policy completion string per turn",
+      "flowOut": "`(observation, reward, done, info)` tuple",
+      "sections": [
+        {
+          "id": "coding-gym-full",
+          "title": "Complete Module: gym_env/coding_gym.py",
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 1,
+          "endLine": 98
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "gym_env/coding_gym.py", "line": 9},
+        {"filePath": "gym_env/coding_gym.py", "line": 31},
+        {"filePath": "gym_env/coding_gym.py", "line": 47},
+        {"filePath": "gym_env/coding_gym.py", "line": 55},
+        {"filePath": "gym_env/coding_gym.py", "line": 63},
+        {"filePath": "gym_env/coding_gym.py", "line": 73},
+        {"filePath": "gym_env/coding_gym.py", "line": 81},
+        {"filePath": "gym_env/coding_gym.py", "line": 87}
+      ],
+      "annotations": [
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 1,
+          "endLine": 7,
+          "title": "Gym Wrapper Imports",
+          "category": "gym",
+          "importance": "context",
+          "inlineHint": "Composes rewards.py without coupling to a specific RL trainer",
+          "what": "Imports `RewardBreakdown` and `compute_reward` alongside `dataclass`.",
+          "why": "Keeps the Gym interface trainer-agnostic so it works with TRL, custom PPO/GRPO loops, or unit tests (`tests/test_gym.py`).",
+          "breaksIf": "Coupling `CodingGymEnv` directly to PyTorch/TRL prevents fast CPU unit testing."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 9,
+          "endLine": 19,
+          "title": "Immutable CodingTask Definition",
+          "category": "gym",
+          "importance": "core",
+          "inlineHint": "Supports both list-of-asserts and full def test_*() suites",
+          "what": "Frozen dataclass representing a single coding task (`task_id`, `prompt`, `entry_point`, `test_cases`, `test_suite`, `metadata`).",
+          "why": "Using one unified `CodingTask` representation lets the same Gym run HumanEval+, MBPP+, and KodCode episodes seamlessly.",
+          "breaksIf": "Mutating task fields inside an episode could leak test state across episodes."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 21,
+          "endLine": 46,
+          "title": "CodingGymEnv State & Configuration",
+          "category": "gym",
+          "importance": "core",
+          "inlineHint": "Configures reward_mode, max_turns, timeout_s, and episode history",
+          "what": "Initializes environment settings (`reward_mode`, `max_turns >= 1`, `timeout_s`) and private per-episode tracking (`_task`, `_turn`, `_done`, `_history`).",
+          "why": "Tracking `_history` of `RewardBreakdown` across turns makes it trivial to inspect turn-1 vs turn-2 improvement rates in multi-turn RL.",
+          "breaksIf": "Allowing `max_turns < 1` creates episodes that can never execute a step."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 47,
+          "endLine": 54,
+          "title": "Episode Reset (`reset(task)`) Contract",
+          "category": "gym",
+          "importance": "core",
+          "inlineHint": "Clears turn counter & history and emits initial coding prompt",
+          "what": "Binds a new `CodingTask`, resets `_turn = 0`, `_done = False`, `_history = []`, and returns `task.prompt` as initial observation.",
+          "why": "Matches standard Gymnasium / TRL `environment_factory` conventions cleanly.",
+          "breaksIf": "Forgetting to clear `_done` or `_history` on `reset` causes subsequent tasks to reject `step()` or leak prior rewards."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 55,
+          "endLine": 72,
+          "title": "Step Execution & Guard Assertions",
+          "category": "gym",
+          "importance": "core",
+          "inlineHint": "Guards uninitialized/finished episodes and runs compute_reward",
+          "what": "Verifies `reset()` was called and episode is not `done`, increments `_turn`, runs `compute_reward(...)`, and appends breakdown to `_history`.",
+          "why": "Strict lifecycle guards catch bugs in rollout loops immediately instead of silently scoring post-terminal actions.",
+          "breaksIf": "Stepping past `done=True` corrupts episode lengths and turn counts in multi-turn RL."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 73,
+          "endLine": 86,
+          "title": "Termination Logic & Self-Debug Feedback Prompt",
+          "category": "gym",
+          "importance": "critical",
+          "inlineHint": "Done when all pass OR max_turns reached; else feeds exact sandbox error",
+          "what": "Sets `self._done = solved or (self._turn >= self.max_turns)`, returning either final completion summary or exact sandbox failure observation (`passed_count/total_count`, `status`, `error_msg`) with fix instructions.",
+          "why": "In multi-turn mode (`max_turns > 1`), feeding the exact failing assertion or syntax error back to the model turns the environment into an agentic debugging loop (and foreshadows our Turn 2 self-repair prompt in `09_swebench_7b_predict.py`!).",
+          "breaksIf": "Returning generic 'Wrong answer' without `error_msg` forces blind guessing instead of targeted bug repair.",
+          "interviewTip": "Notice how `CodingGymEnv` transitions seamlessly from 1-turn GRPO to multi-turn self-repair simply by raising `max_turns`."
+        },
+        {
+          "filePath": "gym_env/coding_gym.py",
+          "startLine": 87,
+          "endLine": 98,
+          "title": "Rich Diagnostic `info` Dictionary",
+          "category": "gym",
+          "importance": "core",
+          "inlineHint": "Exposes turn, status, test counts, AST booleans, and error_msg",
+          "what": "Packages structured task diagnostics into `info` and returns `(obs, reward, done, info)`.",
+          "why": "Allows logging pipelines and unit tests (`test_multiturn_gym_gives_error_feedback_then_solves`) to inspect exact verifier states cleanly.",
+          "breaksIf": "Omitting structured `info` forces downstream callers to regex-parse the natural-language `obs` string."
+        }
+      ]
+    }
+  ]
+}

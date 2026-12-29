@@ -1,0 +1,175 @@
+{
+  "lessons": [
+    {
+      "id": "01-prompt-contract",
+      "stage": 1,
+      "stageLabel": "Prompt Contract",
+      "flowArtifactOut": "prompt_text",
+      "title": "Prompt Design & Train/Eval Alignment",
+      "subtitle": "How to specify the output fence, lock function signatures, align KodCode with EvalPlus, and apply chat templates cleanly.",
+      "primaryFile": "scripts/02_eval_baseline.py",
+      "whyItMatters": "Your RL verifier extracts code from raw text and imports a specific entry_point. If your training prompt and held-out eval prompt drift—or omit exact fence and signature rules—benchmark gains become confounded or collapse into missing_entry_point errors.",
+      "flowIn": "Task dictionary (`prompt`, `entry_point`, or KodCode `question` + `function_declaration`)",
+      "flowOut": "Chat-templated token IDs -> raw LLM completion decoded without special tokens",
+      "sections": [
+        {
+          "id": "eval-prompt-prep",
+          "title": "Prompt Template & Recovery Helpers",
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 38,
+          "endLine": 81
+        },
+        {
+          "id": "kodcode-prompt-align",
+          "title": "Aligning KodCode Training Prompts to Eval",
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 40,
+          "endLine": 48
+        },
+        {
+          "id": "chat-template-gen",
+          "title": "Chat Template Formatting & Deterministic Generation",
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 153,
+          "endLine": 178
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/02_eval_baseline.py", "line": 38},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 41},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 44},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 40},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 154},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 155},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 163},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 168},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 62},
+        {"filePath": "scripts/02_eval_baseline.py", "line": 74}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 38,
+          "endLine": 39,
+          "title": "Train-Eval Prompt Invariance Rule",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Keep identical prompt framing across baseline, RL, and post-RL eval",
+          "what": "Defines `build_prompt(task_prompt)`, the single source of truth used to format every HumanEval+ and MBPP+ coding problem.",
+          "why": "When evaluating RL improvements, the prompt must remain frozen before and after training. If you rewrite the prompt after RL, you cannot prove whether pass@1 rose from weight updates or prompt engineering.",
+          "breaksIf": "Changing prompt wording between baseline eval and post-RL eval invalidates your benchmark delta—e.g., suppressing HumanEval/143 self-tests via prompt edits would fake an RL gain.",
+          "interviewTip": "Always lock the prompt template before measuring baseline pass@1 so RL gains are strictly attributable to policy updates."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 40,
+          "endLine": 43,
+          "title": "Three Essential Prompt Instructions",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Self-contained + ```python``` block + exact function signature",
+          "what": "Instructs the model with three explicit constraints: self-contained code, wrapped in a ```python ... ``` fence, preserving the exact signature.",
+          "why": "1) 'Self-contained' pushes the model to include needed imports like `math` or `collections`. 2) ```python``` fence gives `extractor.py` a deterministic extraction boundary. 3) 'Preserving the exact function signature' prevents the model from renaming `entry_point`.",
+          "breaksIf": "Without explicit fencing and signature lock, models emit prose explanations mixed with code or invent friendlier function names, scoring 0.0 as `missing_entry_point`."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 44,
+          "endLine": 45,
+          "title": "Fenced Problem Stub Injection",
+          "category": "prompt",
+          "importance": "core",
+          "inlineHint": "Shows signature + docstring inside a clean code fence",
+          "what": "Interpolates the stripped HumanEval/MBPP stub (`def foo(...):` + docstring) inside a Markdown Python block.",
+          "why": "Showing the exact starter signature visually anchors the model's continuation so it echoes the header cleanly instead of paraphrasing parameter types.",
+          "breaksIf": "Leaving trailing whitespace or omitting the fence makes base-style completion less reliable on Instruct models."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 48,
+          "endLine": 59,
+          "title": "Prompt Import Recovery Helper",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Parses task_prompt AST to rescue top-level typing imports",
+          "what": "Parses `task_prompt` with `ast.parse` and extracts any top-level `Import` or `ImportFrom` lines (e.g., `from typing import List`).",
+          "why": "HumanEval prompts sometimes place `from typing import List` above the `def` header; models copy the `def` signature with `List[int]` but forget the top import, triggering an unfair `NameError`.",
+          "breaksIf": "Without rescuing prompt-header imports, valid algorithmic solutions crash on `NameError: name 'List' is not defined`."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 62,
+          "endLine": 71,
+          "title": "Extracted Code Normalization",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Validates extraction and injects missing prompt imports",
+          "what": "Calls `extract_and_validate(completion, entry_point=entry_point)` and prepends any missing imports from the prompt header if syntax and entry point pass.",
+          "why": "Keeps evaluation fair for models that assume the prompt's top-of-file typing imports are already in scope.",
+          "breaksIf": "Prepending unconditionally would duplicate imports; checking `ln.strip() not in extracted.code` avoids ugly or conflicting duplicates."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 73,
+          "endLine": 81,
+          "title": "Body-Only Completion Fallback",
+          "category": "extraction",
+          "importance": "core",
+          "inlineHint": "Recovers indented body completions by prepending task_prompt",
+          "what": "If extraction lacks the entry point or fails syntax alone, tries prepending `task_prompt` and re-validating; otherwise returns `syntax_error` or `missing_entry_point`.",
+          "why": "Some coder checkpoints occasionally emit only the 4-space indented function body. Testing `task_prompt + code` rescues honest completions without altering prompt semantics.",
+          "breaksIf": "Returning raw unparseable code directly as `ok` masks formatting regressions from your failure taxonomy."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 40,
+          "endLine": 48,
+          "title": "KodCode-to-EvalPlus Prompt Alignment",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Bridges KodCode schema to the exact EvalPlus instruction header",
+          "what": "Formats KodCode's prose `question` + `test_info['function_declaration']` using the exact same instruction prefix used in `02_eval_baseline.py`.",
+          "why": "KodCode's raw `question` lacks function names/signatures (`test_info` holds `function_declaration`). Wrapping both in the identical instruction header guarantees zero distribution shift between RL training and EvalPlus testing.",
+          "breaksIf": "Training on bare KodCode `question` text causes the model to invent random function names while EvalPlus expects exact signatures—wasting RL steps on format mismatch.",
+          "interviewTip": "Inspect dataset schema first: KodCode hides the target function signature inside `test_info`, not `question`."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 153,
+          "endLine": 157,
+          "title": "Tokenizer Chat Template & Prompt Length",
+          "category": "prompt",
+          "importance": "critical",
+          "inlineHint": "Applies model-native Qwen ChatML markers and tracks prompt_len",
+          "what": "Wraps the prompt in a user chat turn, renders `apply_chat_template(..., tokenize=False, add_generation_prompt=True)`, tokenizes to GPU, and records `prompt_len`.",
+          "why": "Instruct models expect exact special tokens (`<|im_start|>user...<|im_start|>assistant`). `add_generation_prompt=True` appends the assistant turn header so the model begins answering immediately; saving `prompt_len` lets you slice off the prompt cleanly after generation.",
+          "breaksIf": "Skipping `apply_chat_template` on an Instruct model feeds raw text out-of-distribution, tanking baseline accuracy."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 159,
+          "endLine": 166,
+          "title": "Deterministic Greedy Decoding for Eval",
+          "category": "evaluation",
+          "importance": "critical",
+          "inlineHint": "do_sample=False ensures reproducible pass@1 benchmark numbers",
+          "what": "Runs `model.generate` inside `torch.no_grad()` with `do_sample=False` (greedy decoding) and explicit pad/eos token IDs.",
+          "why": "Benchmark comparisons (`before` vs `after` RL) must remove sampling noise (`temperature > 0` during rollouts, `do_sample=False` during pass@1 evaluation) so small deltas like +3 or +11 tasks are repeatable.",
+          "breaksIf": "Using stochastic sampling for single-sample pass@1 introduces +/-3% random jitter that hides real RL signal."
+        },
+        {
+          "filePath": "scripts/02_eval_baseline.py",
+          "startLine": 168,
+          "endLine": 178,
+          "title": "Token Slicing & Truncation Detection",
+          "category": "evaluation",
+          "importance": "core",
+          "inlineHint": "Flags max_new_tokens cutoffs separately from logic failures",
+          "what": "Slices generated tokens after `prompt_len`, flags `hit_token_limit` when `len(gen_ids) >= max_new_tokens`, decodes text, and runs `prepare_solution`.",
+          "why": "Tracking `hit_token_limit` revealed baseline failures like HumanEval/126 (model wasted 512 tokens writing verbose `print()`/`assert` checks until truncated). Distinguishing truncation from logic bugs prevents misdiagnosing your model.",
+          "breaksIf": "Without slicing at `prompt_len`, `decode` returns the prompt too and `extractor` might extract the empty starter stub from the prompt instead of the completion!"
+        }
+      ]
+    }
+  ]
+}

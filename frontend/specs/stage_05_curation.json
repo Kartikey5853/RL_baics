@@ -1,0 +1,285 @@
+{
+  "lessons": [
+    {
+      "id": "07-data-lab-curation",
+      "stage": 5,
+      "stageLabel": "4-Gate Curation",
+      "flowArtifactOut": "kodcode_goldilocks.jsonl",
+      "title": "4-Gate Data Lab Curation & Goldilocks Filtering",
+      "subtitle": "How `scripts/05_curate_kodcode.py` filters 10,000 raw KodCode rows down to 89 clean, decontaminated, canonical-verified Goldilocks RL prompts.",
+      "primaryFile": "scripts/05_curate_kodcode.py",
+      "whyItMatters": "Training RL on raw public datasets causes test-set contamination, broken ground-truth crashes, and wasted GPU hours on prompts where GRPO has zero gradient (0/G or G/G pass).",
+      "flowIn": "Raw `KodCode/KodCode-Light-RL-10K` (10,000 rows) + EvalPlus fingerprints",
+      "flowOut": "`data/kodcode_goldilocks_train.jsonl` (89 prompts with `1/4..3/4` pass rate)",
+      "sections": [
+        {
+          "id": "gates-helpers",
+          "title": "Stdlib Hygiene & EvalPlus Decontamination Helpers",
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 35,
+          "endLine": 132
+        },
+        {
+          "id": "gates-1-to-3",
+          "title": "Gates 1–3: Hygiene, Decontamination & Canonical Check",
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 163,
+          "endLine": 261
+        },
+        {
+          "id": "gate-4-goldilocks",
+          "title": "Gate 4: pass@4 Goldilocks Calibration",
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 293,
+          "endLine": 406
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 35},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 68},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 92},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 112},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 171},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 240},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 245},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 293},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 339},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 365},
+        {"filePath": "scripts/05_curate_kodcode.py", "line": 395}
+      ],
+      "annotations": [
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 35,
+          "endLine": 37,
+          "title": "Allowed Stdlib & Excluded Test Frameworks",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Restricts imports to Python 3.12 stdlib + 'solution'; drops pytest/mock",
+          "what": "Uses `sys.stdlib_module_names | {'solution'}` as the exact stdlib allowlist and explicitly rejects `pytest`, `unittest`, and `mock`.",
+          "why": "From `04_inspect_kodcode.py`, 494 rows require `pytest`, 74 `mock`, and 28 `unittest`—which would crash inside our minimal `python -I` sandbox. Filtering statically keeps 100% of curated tasks runnable in pure Python.",
+          "breaksIf": "Allowing third-party packages like `numpy` or `pytest` causes tasks to crash with `ModuleNotFoundError` inside RL rollouts."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 40,
+          "endLine": 48,
+          "title": "Prompt Template Alignment",
+          "category": "prompt",
+          "importance": "core",
+          "inlineHint": "Matches 02_eval_baseline.py instruction text + function signature",
+          "what": "Builds the KodCode prompt combining prose `question` and `function_declaration` inside the identical EvalPlus instruction frame.",
+          "why": "Consistent prompt framing lets skills learned on KodCode transfer straight to held-out EvalPlus without format shock.",
+          "breaksIf": "Training with different formatting tags causes format degradation on eval."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 51,
+          "endLine": 65,
+          "title": "KodCode `test_info` Schema Extractor",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Extracts hidden function_name and function_declaration from test_info[0]",
+          "what": "Parses `test_info` (handling JSON strings or 1-element lists) to recover `function_name` and `function_declaration`.",
+          "why": "KodCode's `question` column omits exact signature names; `test_info` holds the entry point needed by both the prompt and `extractor.py`.",
+          "breaksIf": "Feeding only `question` makes `has_entry_point` fail unpredictably because models invent arbitrary function names."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 68,
+          "endLine": 85,
+          "title": "AST Stdlib-Only Import Check",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Walks AST imports of both test_suite and canonical solution",
+          "what": "Parses code into an AST and rejects any module outside `_ALLOWED_IMPORTS` or inside `_DISALLOWED_TEST_MODS`.",
+          "why": "Checks both test suites and ground-truth solutions statically before executing anything.",
+          "breaksIf": "String-searching for `'import pytest'` misses `from pytest import raises`."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 88,
+          "endLine": 109,
+          "title": "EvalPlus Fingerprint Builder (Entry Points + 7-Grams)",
+          "category": "curation",
+          "importance": "critical",
+          "inlineHint": "Indexes every HumanEval+ & MBPP+ entry_point, token set, and 7-gram",
+          "what": "Normalizes every HumanEval+ and MBPP+ prompt into lowercase word/identifier tokens, collecting exact `entry_point` names, token sets, and 7-token n-grams.",
+          "why": "To claim genuine generalization on held-out benchmarks, you MUST prove your RL training set doesn't leak benchmark questions or identical helper names.",
+          "breaksIf": "Skipping decontamination against *both* HumanEval+ and MBPP+ can train the policy directly on memorized eval problems!",
+          "interviewTip": "Our Data Lab pipeline enforces 3 decontamination layers: exact `entry_point` match, 7-gram overlap, and Jaccard >= 0.50."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 112,
+          "endLine": 132,
+          "title": "Multi-Signal Contamination Classifier",
+          "category": "curation",
+          "importance": "critical",
+          "inlineHint": "Drops 3,196 overlapping KodCode rows via entry_point / 7-gram / Jaccard",
+          "what": "Flags a candidate task as contaminated if its `func_name` matches any eval `entry_point`, any 7-gram hits `eval_7grams`, or token-set Jaccard similarity hits >= `0.50`.",
+          "why": "Across 10,000 KodCode rows, this caught and dropped **3,196** benchmark overlaps—guaranteeing our HumanEval+ gains are honest out-of-distribution improvements!",
+          "breaksIf": "Checking only exact string equality misses paraphrased HumanEval/MBPP clones in synthetic datasets."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 163,
+          "endLine": 235,
+          "title": "Gates 1 & 2 Pass: Hygiene + Decontamination",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "6,062 clean tasks survive from 10,000 raw KodCode rows",
+          "what": "Iterates all 10k KodCode rows, applying difficulty filter (optional for 7B), schema check, stdlib test/solution check, safety check, and decontamination.",
+          "why": "Only 6,062 of 10,000 rows passed static hygiene and decontamination (3,196 overlap dropped, 742 non-stdlib/unsafe dropped).",
+          "breaksIf": "Training without Gate 1 & 2 feeds broken imports and leaked eval problems straight to the RL loop."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 178,
+          "endLine": 181,
+          "title": "Difficulty Slice Filter (7B Targeting)",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Lets 7B calibration focus on medium/hard tasks instead of trivial easy ones",
+          "what": "Filters rows by `gpt_difficulty` when `--difficulties` is specified (e.g., `--difficulties medium hard` on Qwen 7B).",
+          "why": "A 7B model solves almost all `easy` tasks at 4/4 (`too_easy`), wasting calibration GPU time unless filtered up front.",
+          "breaksIf": "Calibrating 7B on unfiltered easy-heavy KodCode wastes GPU time rejecting 4/4 easy tasks."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 191,
+          "endLine": 206,
+          "title": "Gate 1: Stdlib Test, Valid `def test_*()`, & Safe Solution",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Drops pytest/mock suites, empty test defs, and unsafe canonical solutions",
+          "what": "Rejects non-stdlib test suites, verifies `extract_test_function_names` finds `def test_*()`, and confirms the canonical `solution` passes `check_code_safety`.",
+          "why": "Guarantees both test suites and canonical answers execute cleanly inside our isolated `python -I` sandbox.",
+          "breaksIf": "Letting unsafe or third-party suites through creates systematic 0-reward traps during GRPO."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 208,
+          "endLine": 217,
+          "title": "Gate 2: EvalPlus Decontamination Rejection",
+          "category": "curation",
+          "importance": "critical",
+          "inlineHint": "Drops any KodCode task matching HumanEval+ or MBPP+ entry points / n-grams",
+          "what": "Runs `_is_contaminated(...)` and tallies specific drop reasons (`entry_point_match`, `7gram_match`, `jaccard_match`).",
+          "why": "Logging the exact contamination reason lets you audit how many tasks leaked and verify zero overlap with held-out benchmarks.",
+          "breaksIf": "Skipping decontamination makes HumanEval+ evaluation scientifically invalid."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 220,
+          "endLine": 234,
+          "title": "Clean Candidate Record Construction",
+          "category": "prompt",
+          "importance": "core",
+          "inlineHint": "Stores aligned prompt, test_suite, entry_point, and canonical solution",
+          "what": "Builds the standardized task dictionary including `build_kodcode_prompt(question, function_declaration)` and `num_tests`.",
+          "why": "Normalizes KodCode's multi-column schema into the exact fields expected by `CodingGymEnv` and `GRPOTrainer`.",
+          "breaksIf": "Dropping `entry_point` prevents `extractor.py` from catching renamed functions."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 240,
+          "endLine": 242,
+          "title": "Stratified Difficulty Sampling (50% Medium / 35% Easy / 15% Hard)",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Balances difficulty before running expensive GPU rollout calibration",
+          "what": "Calls `_stratified_sample` before Gate 3 so the pool isn't dominated by KodCode's 66% `easy` skew.",
+          "why": "KodCode-Light-RL-10K has 6,601 easy vs 1,922 medium vs 1,477 hard; sampling 50/35/15 boosts Goldilocks hit yield from ~25% to 44.5%.",
+          "breaksIf": "Uniform random sampling feeds mostly trivial tasks into Gate 4, yielding fewer Goldilocks prompts per GPU minute."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 236,
+          "endLine": 261,
+          "title": "Gate 3: Canonical Execution Validation",
+          "category": "curation",
+          "importance": "critical",
+          "inlineHint": "Runs ground-truth solution in our sandbox; caught 6/400 broken KodCode tasks",
+          "what": "Stratified-samples `canonical_pool_size` tasks, executes each task's reference `canonical_solution` inside `run_python_test_suite`, and saves only `passed` tasks.",
+          "why": "Synthetic datasets contain bugs! In our local run, **6 out of 400** reference solutions failed their own unit tests (`394/400` passed). Dropping impossible/broken tasks prevents poisoning GRPO.",
+          "breaksIf": "Keeping broken ground-truth tasks wastes GPU rollouts on unsolvable problems with noisy 0-reward gradients.",
+          "interviewTip": "Always run Gate 3 canonical execution through the exact RL sandbox—it proves both the task AND your sandbox runner agree on ground truth."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 331,
+          "endLine": 336,
+          "title": "Chat-Templated Calibration Prompt",
+          "category": "prompt",
+          "importance": "core",
+          "inlineHint": "Renders ChatML user turn identically to RL training & EvalPlus eval",
+          "what": "Applies `tokenizer.apply_chat_template` to `[{'role': 'user', 'content': item['prompt']}]` and captures `prompt_len`.",
+          "why": "Gate 4 pass@4 must measure the exact prompt distribution that GRPO will train on.",
+          "breaksIf": "Formatting calibration differently from GRPO training shifts the model's true pass rate."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 350,
+          "endLine": 363,
+          "title": "Binary Sandbox Grading per Calibration Rollout",
+          "category": "reward",
+          "importance": "core",
+          "inlineHint": "Scores all k rollouts using the exact same binary RLVR verifier",
+          "what": "Decodes each sampled sequence after `prompt_len` and evaluates it with `compute_reward(..., mode='binary')`.",
+          "why": "Using the actual `compute_reward` sandbox ensures calibration difficulty matches live RL rollout rewards 1-for-1.",
+          "breaksIf": "Using a looser calibration grader admits tasks that actually score 0/G inside the strict RL sandbox."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 293,
+          "endLine": 324,
+          "title": "Gate 4: Resume-Safe Pass@k Calibration Setup",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Streams calibration_log.jsonl so GPU interruptions never lose progress",
+          "what": "Loads any already-calibrated `task_id`s from `calibration_log.jsonl` before loading the base model, skipping tasks already scored.",
+          "why": "Pass@4 calibration across 200 tasks takes ~58 min on an RTX 3050 (`3466.9s`); incremental JSONL logging makes interruptions completely resumable.",
+          "breaksIf": "Writing results only at the end loses an hour of GPU calibration on a Colab/laptop disconnect."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 325,
+          "endLine": 364,
+          "title": "On-Policy Rollout Sampling (`k=4`, `T=0.8`)",
+          "category": "curation",
+          "importance": "core",
+          "inlineHint": "Samples k stochastic completions with the exact training model & temperature",
+          "what": "Formats each task using `apply_chat_template`, generates `k=4` completions with `do_sample=True, temperature=0.8, top_p=0.95`, and grades each with `compute_reward(..., mode='binary')`.",
+          "why": "Measuring calibration with the *exact* policy model and rollout temperature tells you which problems actually lie on the model's learning frontier.",
+          "breaksIf": "Using greedy `do_sample=False` produces 4 identical rollouts, making pass@4 indistinguishable from pass@1."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 365,
+          "endLine": 389,
+          "title": "Goldilocks `1..k-1` Pass Filtering",
+          "category": "curation",
+          "importance": "critical",
+          "inlineHint": "Keeps 89 Goldilocks tasks (drops 48 too_easy, 63 too_hard) for non-zero GRPO std",
+          "what": "Buckets tasks into `too_hard` (0/k), `too_easy` (k/k), and `goldilocks` (1..k-1 passes), logging each record immediately.",
+          "why": "Look at the GRPO advantage formula: `A_i = (r_i - mean(r)) / std(r)` (or `r_i - mean(r)` in Dr. GRPO). Whenever a prompt scores 0/G or G/G across all rollouts, **every `A_i == 0` -> zero policy gradient**! Filtering 200 tasks yielded **89 Goldilocks (44.5%)** where every prompt produces informative gradient signal.",
+          "breaksIf": "Training on unfiltered tasks wastes >55% of rollout compute on prompts with zero GRPO advantage variance!",
+          "interviewTip": "Goldilocks filtering (`0 < pass@k < 1`) directly targets the zero-advantage bottleneck in GRPO group normalization."
+        },
+        {
+          "filePath": "scripts/05_curate_kodcode.py",
+          "startLine": 391,
+          "endLine": 406,
+          "title": "GRPOTrainer Dataset Serialization",
+          "category": "rl_training",
+          "importance": "core",
+          "inlineHint": "Saves chat-formatted prompt + baseline_pass_rate for RL & ablation filtering",
+          "what": "Exports Goldilocks tasks with `prompt` as `[{'role': 'user', 'content': ...}]`, `entry_point`, `test_suite`, and `baseline_pass_rate`.",
+          "why": "Storing `baseline_pass_rate` lets `06_train_grpo.py` run tighter ablations later (like `--max-baseline-pass-rate 0.50` in Colab Run #2) without re-running calibration!",
+          "breaksIf": "Omitting `baseline_pass_rate` forces re-calibrating the dataset for every difficulty ablation."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,420 @@
+{
+  "lessons": [
+    {
+      "id": "03-sandbox-security",
+      "stage": 3,
+      "stageLabel": "Sandbox & Guards",
+      "flowArtifactOut": "ExecutionResult",
+      "title": "Static Anti-Cheat & Isolated Subprocess",
+      "subtitle": "How `gym_env/sandbox.py` blocks reward hacking (`sys.exit(0)`, `subprocess`, `ctypes`) and enforces `python -I`, process-group timeout kills, and sentinel verification.",
+      "primaryFile": "gym_env/sandbox.py",
+      "whyItMatters": "An RL policy optimizing for test pass reward will ruthlessly exploit any verifier bug—calling `sys.exit(0)`, spawning lingering child processes, reading the grading script, or eating host RAM. You need defense in depth.",
+      "flowIn": "Validated Python code string from `extractor.py`",
+      "flowOut": "`ExecutionResult(status, passed_count, total_count, error_msg)`",
+      "sections": [
+        {
+          "id": "sandbox-guards",
+          "title": "Blocklist, Sentinel & AST Safety Check",
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 1,
+          "endLine": 96
+        },
+        {
+          "id": "sandbox-subprocess",
+          "title": "Isolated Subprocess Execution & Sentinel Verification",
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 271,
+          "endLine": 361
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "gym_env/sandbox.py", "line": 14},
+        {"filePath": "gym_env/sandbox.py", "line": 32},
+        {"filePath": "gym_env/sandbox.py", "line": 49},
+        {"filePath": "gym_env/sandbox.py", "line": 62},
+        {"filePath": "gym_env/sandbox.py", "line": 69},
+        {"filePath": "gym_env/sandbox.py", "line": 79},
+        {"filePath": "gym_env/sandbox.py", "line": 279},
+        {"filePath": "gym_env/sandbox.py", "line": 289},
+        {"filePath": "gym_env/sandbox.py", "line": 300},
+        {"filePath": "gym_env/sandbox.py", "line": 305},
+        {"filePath": "gym_env/sandbox.py", "line": 312},
+        {"filePath": "gym_env/sandbox.py", "line": 324},
+        {"filePath": "gym_env/sandbox.py", "line": 343}
+      ],
+      "annotations": [
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 1,
+          "endLine": 12,
+          "title": "Sandbox Module Dependencies",
+          "category": "sandbox",
+          "importance": "context",
+          "inlineHint": "Stdlib process, signal, tempfile, and AST primitives",
+          "what": "Imports `ast`, `json`, `os`, `signal`, `subprocess`, `sys`, `tempfile`, and `textwrap` for process-isolated execution.",
+          "why": "Every isolation primitive (`-I`, `start_new_session`, `killpg`, `TemporaryDirectory`, `RLIMIT_AS`) works out of the box on Linux Python without Docker startup latency for single-function RL rollouts.",
+          "breaksIf": "Running `exec()` inside the trainer process lets a segfault, `sys.exit(0)`, or infinite loop kill your entire GPU training run!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 13,
+          "endLine": 29,
+          "title": "Forbidden Module Blocklist",
+          "category": "security",
+          "importance": "critical",
+          "inlineHint": "Blocks OS/network/FFI/deserialization modules unused in coding tasks",
+          "what": "Defines `FORBIDDEN_MODULES` as an immutable `frozenset` covering process spawning, networking, filesystem deletion, and unsafe FFI.",
+          "why": "Legitimate HumanEval/KodCode algorithms never need `subprocess`, `socket`, `shutil`, or `ctypes`. Blocking them statically stops host mutation, network calls, and Python C-memory escapes before spawning a child process.",
+          "breaksIf": "Allowing `os.system` or `subprocess` lets generated code mutate workspace files or fork runaway background workers.",
+          "interviewTip": "Explain why static AST blocking + process isolation + sentinel verification are complementary layers, never single points of failure."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 16,
+          "endLine": 16,
+          "title": "Why `ctypes` Is Blocked",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Prevents raw C memory corruption and bypassing Python limits",
+          "what": "Blocks importing `ctypes`.",
+          "why": "`ctypes` calls arbitrary C shared libraries and reads/writes raw process memory—letting malicious or buggy code crash or escape Python guards.",
+          "breaksIf": "Generated code can invoke libc `exit(0)` directly or segfault the runner."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 20,
+          "endLine": 20,
+          "title": "Why `pickle` Is Blocked",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Prevents arbitrary opcode execution during unpickling",
+          "what": "Blocks importing `pickle`.",
+          "why": "Python `pickle` executes arbitrary `__reduce__` callables, providing an easy path to obfuscated imports/execution.",
+          "breaksIf": "Model code could smuggle hidden callables past AST checks."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 25,
+          "endLine": 25,
+          "title": "Why `subprocess` Is Blocked",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Prevents spawning shell commands outside Python's AST scanner",
+          "what": "Blocks importing `subprocess`.",
+          "why": "Subprocesses run arbitrary shell binaries completely opaque to your Python AST checker.",
+          "breaksIf": "Generated code could run shell commands to inspect the host or leak checkpoints."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 31,
+          "endLine": 45,
+          "title": "Forbidden Exit & Host-Mutation Calls",
+          "category": "security",
+          "importance": "critical",
+          "inlineHint": "Stops sys.exit(0) / os._exit(0) / __import__('os') reward hacks",
+          "what": "Blocks qualified calls (`os._exit`, `os.system`, `sys.exit`, `os.remove`, `os.fork`) and bare calls (`__import__`, `exit`, `quit`).",
+          "why": "Classic RL reward hack: a policy learns that calling `sys.exit(0)` exits the test runner before assertions execute while returning exit status 0! Blocking `__import__` also stops dynamic string imports like `__import__('subprocess')`.",
+          "breaksIf": "Without blocking `sys.exit` and `__import__`, naive verifiers get tricked or bypassed cleanly."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 47,
+          "endLine": 50,
+          "title": "Anti-Spoof Verifier Sentinel",
+          "category": "security",
+          "importance": "critical",
+          "inlineHint": "Printed ONLY after the verifier loop finishes every test normally",
+          "what": "Defines `_SENTINEL = '__RL_GYM_VERIFIER_DONE__'`, which the test runner prints on the very last line only after completing the test loop.",
+          "why": "Even if candidate code triggers an exit indirectly (e.g., `raise SystemExit(0)`), the runner script aborts BEFORE printing `_SENTINEL`, so `_execute_in_sandbox` catches the premature exit instead of treating code 0 as a pass!",
+          "breaksIf": "Checking only `proc.returncode == 0` rewards `raise SystemExit(0)` or `os._exit(0)` with 1.0 reward!",
+          "interviewTip": "Never trust `returncode == 0` in a code RL sandbox; require an unforgeable post-loop sentinel paired with structured JSON."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 52,
+          "endLine": 60,
+          "title": "Structured ExecutionResult Schema",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Distinguishes passed, assertion_error, runtime_error, timeout, blocked_cheat",
+          "what": "Frozen dataclass capturing execution `status`, `passed_count`, `total_count`, and truncated `error_msg`.",
+          "why": "Separating failure modes lets `rewards.py` zero out cheats, lets `CodingGymEnv` send actionable tracebacks in multi-turn RL, and lets `06_train_grpo.py` log timeout vs syntax vs cheat telemetry.",
+          "breaksIf": "Returning a raw bool loses partial test fractions and masks infinite loops or reward-hack spikes during training."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 62,
+          "endLine": 68,
+          "title": "Static AST Safety Gate Entry",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Parses AST before walking every node for forbidden imports or calls",
+          "what": "Parses `code` via `ast.parse(code)`, returning a `SyntaxError:` string if invalid before running `ast.walk(tree)`.",
+          "why": "Even if called directly without `extractor.py` (like `run_python_tests()` in tests or Gate 3 curation), `sandbox.py` enforces syntax and safety self-sufficiently.",
+          "breaksIf": "Relying only on upstream `extractor.py` creates a security gap when callers invoke `run_python_tests` directly."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 69,
+          "endLine": 78,
+          "title": "Import & From-Import AST Inspection",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Extracts root module (e.g. 'urllib.request' -> 'urllib') against blocklist",
+          "what": "Inspects every `ast.Import` and `ast.ImportFrom` node across the entire AST (including nested inside functions) and checks `root_mod in FORBIDDEN_MODULES`.",
+          "why": "Splitting on `.` catches submodule variants like `from urllib.request import urlopen` or `import os.path` / `import http.client`, even when hidden inside a helper function body.",
+          "breaksIf": "Checking only top-level `tree.body` misses `def solve(): import subprocess` hidden inside the function!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 79,
+          "endLine": 86,
+          "title": "Call-Site AST Inspection",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Catches both bare exit()/__import__() and qualified sys.exit()/os.system()",
+          "what": "Checks every `ast.Call` node for bare `Name` calls in `FORBIDDEN_BARE_CALLS` and attribute calls (`obj.attr`) matching `FORBIDDEN_QUALIFIED_CALLS`.",
+          "why": "Blocks common exit cheats (`sys.exit(0)`, `os._exit(0)`, `exit()`) and dynamic import backdoors (`__import__('os')`) statically before any code runs.",
+          "breaksIf": "Only scanning `import` statements misses `exit()`, `quit()`, and `__import__()` which require no import!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 89,
+          "endLine": 96,
+          "title": "KodCode Test Function Discovery",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Finds all top-level def test_*() functions in declaration order",
+          "what": "Parses a KodCode `test_suite` string via AST and collects every top-level `ast.FunctionDef` whose name starts with `test_`.",
+          "why": "Allows running each `test_*()` independently without needing `pytest` installed in the environment, giving accurate `passed_count / total_count`.",
+          "breaksIf": "Running the test file with `python test.py` without calling `test_*()` functions defines them in memory and passes silently without executing a single assertion!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 271,
+          "endLine": 287,
+          "title": "Pre-Execution Safety Classification",
+          "category": "security",
+          "importance": "core",
+          "inlineHint": "Maps safety errors to blocked_cheat vs syntax_error before Popen",
+          "what": "Runs `check_code_safety(code)` first; if triggered, returns immediately with `status='syntax_error'` or `status='blocked_cheat'` and 0 passed tests.",
+          "why": "Rejects forbidden code in microseconds without touching temp directories or spawning subprocesses.",
+          "breaksIf": "Conflating `blocked_cheat` and `runtime_error` hides adversarial reward-hacking attempts in your training metrics."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 289,
+          "endLine": 298,
+          "title": "Ephemeral Scratch Directory Setup",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Creates auto-cleaned temp folder holding solution.py and run_tests.py",
+          "what": "Creates an isolated `tempfile.TemporaryDirectory(prefix='rl_gym_')`, writes any `extra_files` (`solution.py`), and writes `run_tests.py` inside it.",
+          "why": "Gives each rollout a clean working directory deleted automatically when the `with` block exits—preventing state leakage between rollouts or candidate files polluting your repo.",
+          "breaksIf": "Running in the repo root lets candidate code accidentally overwrite repo scripts or read cached files from prior rollouts."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 299,
+          "endLine": 306,
+          "title": "Isolated Python Subprocess Launch (`-I` + New Session)",
+          "category": "sandbox",
+          "importance": "critical",
+          "inlineHint": "python -I strips site-packages/env; start_new_session enables killpg",
+          "what": "Spawns `[sys.executable, '-I', runner_path]` inside `tmpdir` with `start_new_session=True`.",
+          "why": "`-I` runs Python in isolated mode (ignoring `PYTHONPATH`, user site-packages, and environment vars). `start_new_session=True` creates a new POSIX session & process group (`pgid = proc.pid`) so timeouts can kill the whole process tree.",
+          "breaksIf": "Without `start_new_session=True`, `os.killpg` would fail or kill the trainer's own process group! Without `-I`, `PYTHONPATH` leaks project internals.",
+          "interviewTip": "Always pair `start_new_session=True` with `os.killpg(proc.pid, signal.SIGKILL)` so infinite-loop rollouts never leave zombie child processes."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 307,
+          "endLine": 321,
+          "title": "Process-Group Timeout Kill Guard",
+          "category": "sandbox",
+          "importance": "critical",
+          "inlineHint": "Kills entire process group via SIGKILL on TimeoutExpired, reaps pipes",
+          "what": "Waits up to `timeout_s`; on `subprocess.TimeoutExpired`, sends `SIGKILL` to the whole process group (`os.killpg`), calls `proc.communicate()` to reap zombies, and returns `status='timeout'`.",
+          "why": "Code with `while True: pass` or exponential recursion stalls GRPO rollouts indefinitely unless killed. Calling `proc.communicate()` after `SIGKILL` drains buffers and avoids zombie processes.",
+          "breaksIf": "Using `proc.kill()` instead of `os.killpg` orphans spawned child processes; omitting `proc.communicate()` leaks zombie PIDs over 10k rollouts."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 323,
+          "endLine": 340,
+          "title": "Sentinel Presence Verification",
+          "category": "security",
+          "importance": "critical",
+          "inlineHint": "Rejects premature exits (sys.exit(0), segfault, OOM) missing _SENTINEL",
+          "what": "Strips non-empty stdout lines and verifies `_SENTINEL` appears (with at least one JSON line immediately preceding it); otherwise classifies as `runtime_error`.",
+          "why": "If candidate code prints fake JSON or exits early with status 0 (`raise SystemExit(0)`), `_SENTINEL` is missing or has no runner JSON right before it—defeating exit-code spoofing.",
+          "breaksIf": "Parsing `lines[0]` or ignoring `_SENTINEL` lets a clever `print('{\"passed\": 3}')` inside candidate code fake a perfect pass!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 342,
+          "endLine": 361,
+          "title": "Anchor-Indexed JSON Result Parsing",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Reads lines[sentinel_idx - 1] so candidate print() noise never breaks JSON",
+          "what": "Parses `lines[sentinel_idx - 1]` as JSON, checks `passed == total and error_type is None`, and returns a clean `ExecutionResult` with error message capped at 500 chars.",
+          "why": "Candidate solutions often contain stray `print(...)` debug lines! Anchoring backward from `_SENTINEL` (`sentinel_idx - 1`) cleanly skips all earlier stdout noise.",
+          "breaksIf": "Calling `json.loads(stdout)` directly crashes with `JSONDecodeError` whenever the model leaves a single `print()` inside its function!"
+        }
+      ]
+    },
+    {
+      "id": "04-sandbox-runners",
+      "stage": 3,
+      "stageLabel": "Test Runners",
+      "flowArtifactOut": "runner_script",
+      "title": "Assert Runners vs KodCode Suite Runners",
+      "subtitle": "How `sandbox.py` enforces 512 MB `RLIMIT_AS`, executes HumanEval/MBPP `assert` lists, and bridges `from solution import ...` vs direct-call `def test_*()` suites.",
+      "primaryFile": "gym_env/sandbox.py",
+      "whyItMatters": "Training and benchmark datasets format tests differently: EvalPlus uses bare `assert` lists, whereas KodCode uses `def test_*()` suites (87.8% importing `solution`, 12.2% calling directly!). Supporting both inside `python -I` unlocks clean RL training.",
+      "flowIn": "Candidate code + either `test_cases: list[str]` or `test_suite: str`",
+      "flowOut": "Generated `run_tests.py` inside `tmpdir` -> JSON summary + `_SENTINEL`",
+      "sections": [
+        {
+          "id": "assert-and-suite-runners",
+          "title": "Runner Script Builders (Lines 99–268)",
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 99,
+          "endLine": 268
+        },
+        {
+          "id": "public-runner-apis",
+          "title": "Public Entry Functions (Lines 364–407)",
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 364,
+          "endLine": 407
+        }
+      ],
+      "walkOrder": [
+        {"filePath": "gym_env/sandbox.py", "line": 364},
+        {"filePath": "gym_env/sandbox.py", "line": 99},
+        {"filePath": "gym_env/sandbox.py", "line": 111},
+        {"filePath": "gym_env/sandbox.py", "line": 120},
+        {"filePath": "gym_env/sandbox.py", "line": 136},
+        {"filePath": "gym_env/sandbox.py", "line": 379},
+        {"filePath": "gym_env/sandbox.py", "line": 179},
+        {"filePath": "gym_env/sandbox.py", "line": 191},
+        {"filePath": "gym_env/sandbox.py", "line": 203},
+        {"filePath": "gym_env/sandbox.py", "line": 246}
+      ],
+      "annotations": [
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 99,
+          "endLine": 114,
+          "title": "Assert-List Runner & 512 MB Memory Cap",
+          "category": "sandbox",
+          "importance": "critical",
+          "inlineHint": "RLIMIT_AS caps virtual memory at 512 MB so OOM code fails safely",
+          "what": "Builds the subprocess script for HumanEval/MBPP `assert` statements, JSON-escaping `code` and `test_cases`, and calls `resource.setrlimit(RLIMIT_AS, ...)`.",
+          "why": "On an 11 GB RAM machine (or 12.7 GB Colab), buggy code like `[0] * (10**10)` triggers the OS OOM killer—which could kill your training script instead of the child! `RLIMIT_AS` ensures only the sandbox child gets `MemoryError`.",
+          "breaksIf": "Omission of `RLIMIT_AS` allows a single infinite-growth loop in candidate code to OOM-crash your host machine.",
+          "interviewTip": "JSON-encoding `code` into the runner avoids string-escaping injection bugs, and `RLIMIT_AS` protects host system RAM from OOM rollouts."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 115,
+          "endLine": 131,
+          "title": "Candidate Compilation & Import-Time Execution",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Catches top-level runtime crashes before running unit tests",
+          "what": "Compiles and executes candidate code inside an isolated namespace `_ns = {'__name__': '__main__'}`, emitting structured JSON + `_SENTINEL` if definition time raises.",
+          "why": "Separating `compile_exec` failures from test failures ensures top-level crashes (e.g. invalid decorator or `NameError` at module scope) report a clean traceback rather than dying silently.",
+          "breaksIf": "Executing tests after a failed module load raises misleading `NameError: name 'func' is not defined` on every test."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 132,
+          "endLine": 158,
+          "title": "Per-Assert Scoring Loop & Sentinel Emission",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Runs every assert individually instead of stopping on the first failure",
+          "what": "Iterates over every test assertion with `try/except`, increments `passed`, records only the *first* failure message cleanly, prints JSON summary, and prints `_SENTINEL`.",
+          "why": "Stopping at test 0 prevents computing partial pass fractions (`passed / total`) for shaped rewards and diagnostics. Recording the first failure keeps error feedback concise for multi-turn debugging.",
+          "breaksIf": "Combining all asserts into one `exec()` aborts on the first failure, making 9/10 pass look identical to 0/10 pass."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 161,
+          "endLine": 185,
+          "title": "KodCode Suite Runner & `python -I` sys.path Fix",
+          "category": "sandbox",
+          "importance": "critical",
+          "inlineHint": "python -I strips cwd from sys.path; insert(0, ...) makes import solution work",
+          "what": "Builds the runner for `def test_*()` modules and explicitly inserts `os.path.dirname(os.path.abspath(__file__))` at `sys.path[0]` before setting `RLIMIT_AS`.",
+          "why": "Because `_execute_in_sandbox` runs `python -I`, Python intentionally omits the script directory from `sys.path`! Without `sys.path.insert(0, ...)`, `from solution import foo` fails with `ModuleNotFoundError: No module named 'solution'` on 8,784/10,000 KodCode tasks!",
+          "breaksIf": "Forgetting this line under `python -I` causes every `from solution import ...` KodCode test suite to crash with `ModuleNotFoundError`.",
+          "interviewTip": "In Python `-I` isolated mode, the script's directory is NOT on `sys.path`—you must explicitly prepend `tmpdir` so `import solution` succeeds."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 186,
+          "endLine": 207,
+          "title": "Solution Import & Direct-Call Symbol Preloading",
+          "category": "sandbox",
+          "importance": "critical",
+          "inlineHint": "Preloads vars(solution) so tests without 'from solution import' still work",
+          "what": "Imports `solution.py`, then copies every public attribute (`not _k.startswith('__')`) from `vars(solution)` into `_ns`.",
+          "why": "From `04_inspect_kodcode.py`: out of 10,000 KodCode tasks, 8,784 use `from solution import ...`, 3 use `import solution`, and **1,216 call the function directly without any import**. Preloading `vars(solution)` makes ALL 3 styles pass cleanly under one unified runner!",
+          "breaksIf": "Without symbol preloading, 12% of clean KodCode tasks crash with `NameError` during canonical Gate 3 verification."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 208,
+          "endLine": 241,
+          "title": "Test Suite Definition & Top-Level Fallback",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Defines test_* functions in _ns and handles top-level assert-only suites",
+          "what": "Executes `_SUITE` inside `_ns` (catching `suite_exec` crashes); if `_TEST_NAMES` is empty (meaning tests ran inline at top level), reports 1/1 passed.",
+          "why": "Some edge-case suites put bare assertions at module scope instead of `def test_*()`. Handling empty `_TEST_NAMES` safely avoids dividing by zero or falsely failing.",
+          "breaksIf": "Assuming `_TEST_NAMES` is always non-empty would reject valid top-level assertion suites."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 242,
+          "endLine": 268,
+          "title": "Independent `def test_*()` Function Execution",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Calls every test_*() function in isolation and emits passed/total + sentinel",
+          "what": "Calls `_ns[fn_name]()` for every discovered test function, counts passes separately from `AssertionError` vs `runtime_error`, and emits JSON + `_SENTINEL`.",
+          "why": "Eliminates needing `pytest` installed in minimal cloud/local venvs while capturing granular per-test pass counts for both curation and GRPO rewards.",
+          "breaksIf": "Simply `exec()`-ing a file of `def test_*():` functions never invokes them, falsely marking every buggy candidate as passing!"
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 364,
+          "endLine": 377,
+          "title": "`run_python_tests` Public API",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Validates non-empty test_cases and delegates to isolated assert sandbox",
+          "what": "Public entry point executing candidate code against a list of `assert` statements with default 2.0s timeout and 512 MB memory limit.",
+          "why": "Enforces `total == 0` guard so nobody accidentally scores an empty test list as 100% pass.",
+          "breaksIf": "Passing `test_cases=[]` silently would produce `0/0` division bugs or unearned 1.0 rewards."
+        },
+        {
+          "filePath": "gym_env/sandbox.py",
+          "startLine": 379,
+          "endLine": 407,
+          "title": "`run_python_test_suite` Public API",
+          "category": "sandbox",
+          "importance": "core",
+          "inlineHint": "Discovers test_* names, writes solution.py in tmpdir, and executes suite",
+          "what": "Public entry point for KodCode-style suites: validates test suite syntax, extracts `test_*` names, and passes `extra_files={'solution.py': code}` into `_execute_in_sandbox`.",
+          "why": "Writing candidate code as `solution.py` inside the ephemeral `tmpdir` matches `from solution import ...` natively with zero string-rewriting hacks.",
+          "breaksIf": "Stripping `from solution import ...` lines with regex breaks multi-line imports or aliased imports like `import solution as sol`."
+        }
+      ]
+    }
+  ]
+}
