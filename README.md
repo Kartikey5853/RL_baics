@@ -17,7 +17,23 @@ A transparent, Data-Lab-style Reinforcement Learning with Verifiable Rewards (RL
 - `scripts/05_curate_kodcode.py` — 4-gate Data Lab curation pipeline (hygiene, EvalPlus decontamination, canonical execution, `pass@4` Goldilocks filtering).
 - `scripts/06_train_grpo.py` — Configurable GRPO / Dr. GRPO / DAPO training (`fp16` LoRA & `4-bit` QLoRA).
 - `scripts/07_compare_evals.py` & `scripts/08_plot_results.py` — Task-level flip diffs and summary plots.
-- `notebooks/colab_1.5b.ipynb` & `notebooks/kaggle_7b.ipynb` — Cloud T4 training & eval notebooks.
+- `scripts/09_swebench_7b_predict.py` & `scripts/10_eval_swebench_local.py` — Non-oracle Qwen 7B SWE-bench predictor (BM25 + 2-turn `SEARCH/REPLACE` + self-repair) and disk-safe batched Docker grader.
+- `scripts/build_frontend_data.py` — Generates and checks verbatim line-by-line curriculum data for the frontend against the Python source files.
+- `frontend/` — Interactive **RL Harness Studio** (`index.html`, `styles.css`, `app.js`, `simulator.js`, `specs/`, `generated/curriculum.js`): hover-over line-by-line code walkthrough, live Prompt Contract Linter, Coding Gym & GRPO simulator, and SWE `SEARCH/REPLACE` lab.
+- `notebooks/colab_1.5b.ipynb`, `notebooks/kaggle_7b.ipynb`, & `notebooks/kaggle_7b_swebench.ipynb` — Cloud T4 training & eval notebooks.
+
+## Launch Interactive RL Harness Studio (Frontend)
+```bash
+cd /home/kartikey/projects/RL/rl-code-gym
+python3 -m http.server 8000 --directory frontend
+# Open http://localhost:8000 in your browser
+```
+
+To rebuild or verify that the frontend curriculum stays synced line-for-line with the Python files:
+```bash
+./venv/bin/python scripts/build_frontend_data.py
+./venv/bin/python tests/test_frontend_curriculum.py
+```
 
 ## Run Order (Phase 1)
 ```bash

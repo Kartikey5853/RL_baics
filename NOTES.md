@@ -1,7 +1,7 @@
 # Project Notes & Future Ideas
 
 ## Future Build Idea (Saved for Later)
-- **Interactive Pipeline / Flow Visualizer Frontend:** Build a lightweight frontend UI that walks through the complete text/code execution flow visually with flow diagrams—showing how a prompt enters the LLM, gets parsed into an AST, passes static security checks, runs inside the isolated Python sandbox, produces a reward breakdown, and feeds GRPO policy updates (plus an execution/compiler-style flow inspector for candidate code).
+- **Interactive Pipeline / Flow Visualizer Frontend:** Build a lightweight frontend UI (`frontend/`) that walks through the complete text/code execution flow visually with flow diagrams and hover-over line-by-line code explanations—showing how prompts enter the LLM, get parsed into an AST, pass static security checks, run inside the isolated Python sandbox, produce a reward breakdown, feed GRPO policy updates, evaluate via EvalPlus, and scale to non-oracle SWE-bench localization/patching. *(Built & tested via `scripts/build_frontend_data.py` and `tests/test_frontend_curriculum.py`.)*
 
 ## End-to-End RL Gym Data Flow
 ```text

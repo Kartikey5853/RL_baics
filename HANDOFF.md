@@ -109,3 +109,10 @@ Measured on **full `HumanEval+` (`n=164`)** via `scripts/02_eval_baseline.py --d
   1. **Model locked strictly to `Qwen 7B`** (`Qwen/Qwen2.5-Coder-7B-Instruct`).
   2. **First:** Evaluate `Qwen 7B` on **`SWE-bench`** starting with a fast **`20–50` task subset** (no cloud VM access yet; local PC has 6 GB VRAM / 11 GB RAM / ~45 GB free disk, so keep Docker disk footprint bounded or use Modal), then scale to the full run overnight.
   3. **Second:** Improve `7B` on SWE by **manually authoring verifiable SWE RL tasks from open-source GitHub repositories** (disjoint from `SWE-bench` repos, verified with `FAIL_TO_PASS` + `PASS_TO_PASS` + `.git` anti-leakage scrub).
+
+---
+
+## 8. Interactive RL Harness Studio Frontend (`2026-12-29`)
+* Built `frontend/` (`index.html`, `styles.css`, `app.js`, `simulator.js`, `specs/*.json`, `generated/curriculum.js`) plus `scripts/build_frontend_data.py` and `tests/test_frontend_curriculum.py`.
+* Covers the complete 8-stage flow (Prompt Contract -> AST Extractor -> Anti-Cheat Sandbox -> Rewards & Gym -> 4-Gate Curation -> GRPO/Dr. GRPO -> EvalPlus & Flips -> Non-Oracle SWE Harness & Docker Grader) across 12 lessons, 151 line/block annotations, and 2,287 verbatim repo lines.
+* Hovering any line teaches what it does, why it is written that way, what breaks without it, and interview takeaways; the Lab tab includes live Prompt Linter, Coding Gym + GRPO Advantage simulator, and SWE `SEARCH/REPLACE` repair simulator.
