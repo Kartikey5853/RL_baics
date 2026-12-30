@@ -143,6 +143,27 @@ class TestCustomBCBPipeline(unittest.TestCase):
         self.assertEqual(len(gold), 1)
         self.assertEqual(gold[0]["task_id"], "X/0")
 
+    def test_parallel_eval_merge_and_lib_parse(self) -> None:
+        eval_path = os.path.join(ROOT_DIR, "scripts", "14_eval_bcb_parallel.py")
+        spec = importlib.util.spec_from_file_location("eval_bcb_par", eval_path)
+        ev = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ev)
+
+        self.assertEqual(ev.parse_libs("['pandas', 'numpy']"), ["pandas", "numpy"])
+        ids_file = os.path.join(self.tmpdir, "ids.json")
+        json.dump(["BCB/0", "BCB/1"], open(ids_file, "w"))
+        for s, tid, ok in ((0, "BCB/0", True), (1, "BCB/1", False)):
+            with open(ev.shard_path(self.tmpdir, "base", s), "w") as fh:
+                fh.write(json.dumps({
+                    "task_id": tid, "libs": ["pandas"], "passed": ok,
+                    "status": "passed" if ok else "runtime_error",
+                    "prep_status": "ok", "hit_token_limit": False,
+                    "gen_tokens": 100, "error": "ValueError: bad" if not ok else "",
+                }) + "\n")
+        ev.summarize_and_merge(self.tmpdir, "base", 2, ids_file)
+        rep = os.path.join(self.tmpdir, "base_bigcodebench_report.jsonl")
+        self.assertEqual(sum(1 for _ in open(rep)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

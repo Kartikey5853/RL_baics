@@ -17,6 +17,7 @@ import os
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 from datasets import load_dataset
@@ -184,6 +185,7 @@ def main() -> None:
     parser.add_argument("--model-dir", default=DEFAULT_MODEL)
     parser.add_argument("--use-4bit", action="store_true", help="Use 4-bit NF4 instead of fp16")
     parser.add_argument("--k", type=int, default=4, help="Rollouts per task for Goldilocks calibration")
+    parser.add_argument("--eval-workers", type=int, default=2, help="Parallel subprocesses per shard for k rollouts")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--timeout", type=float, default=12.0)
     parser.add_argument("--shard", type=int, default=0)
@@ -256,18 +258,19 @@ def main() -> None:
                     eos_token_id=tokenizer.eos_token_id,
                 )
 
-            passes = 0
-            rollout_statuses: list[str] = []
-            for seq in outs:
+            def _grade_seq(seq) -> str:
                 comp = tokenizer.decode(seq[prompt_len:], skip_special_tokens=True)
                 sol, prep, _ = prepare_unittest_solution(comp, task["code_prompt"], task["entry_point"])
                 if prep in ("syntax_error", "missing_entry_point"):
-                    rollout_statuses.append(prep)
-                    continue
-                res = run_unittest_suite(sol, task["test"], timeout_s=args.timeout)
-                rollout_statuses.append(res.status)
-                if res.status == "passed":
-                    passes += 1
+                    return prep
+                return run_unittest_suite(sol, task["test"], timeout_s=args.timeout).status
+
+            if args.eval_workers > 1 and len(outs) > 1:
+                with ThreadPoolExecutor(max_workers=min(args.eval_workers, len(outs))) as pool:
+                    rollout_statuses = list(pool.map(_grade_seq, outs))
+            else:
+                rollout_statuses = [_grade_seq(seq) for seq in outs]
+            passes = sum(1 for st in rollout_statuses if st == "passed")
 
             bucket = "too_hard" if passes == 0 else ("too_easy" if passes == args.k else "goldilocks")
             stats[bucket] += 1
