@@ -212,13 +212,14 @@ def run_unittest_suite(
         """
     )
 
-    env = {
-        **os.environ,
-        "MPLBACKEND": "Agg",
-        "OMP_NUM_THREADS": "1",
-        "OPENBLAS_NUM_THREADS": "1",
-    }
     with tempfile.TemporaryDirectory(prefix="rl_bcb_", ignore_cleanup_errors=True) as tmpdir:
+        env = {
+            **os.environ,
+            "MPLBACKEND": "Agg",
+            "MPLCONFIGDIR": tmpdir,
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+        }
         script_path = os.path.join(tmpdir, "run_tests.py")
         with open(script_path, "w", encoding="utf-8") as fh:
             fh.write(runner)

@@ -213,7 +213,7 @@ def main() -> None:
     t0 = time.monotonic()
 
     with open(vp, "w", encoding="utf-8") as v_fh, open(cp, "w", encoding="utf-8") as c_fh:
-        for task in tqdm(my_tasks, desc=f"Calibrate s{args.shard}"):
+        for task_idx, task in enumerate(tqdm(my_tasks, desc=f"Calibrate s{args.shard}"), start=1):
             tid = task["task_id"]
             stripped = strip_prompt_boilerplate(task["instruct_prompt"])
             contam = is_prompt_contaminated(stripped, eval_sets, eval_grams)
@@ -278,8 +278,15 @@ def main() -> None:
             }
             v_fh.write(json.dumps(out_row) + "\n")
             c_fh.write(json.dumps({"task_id": tid, "status": bucket, "passes": passes, "k": args.k}) + "\n")
+            v_fh.flush()
+            c_fh.flush()
+            if task_idx % 5 == 0 or task_idx == len(my_tasks):
+                print(
+                    f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({time.monotonic() - t0:.0f}s) | {dict(stats)}",
+                    flush=True,
+                )
 
-    print(f"[Shard {args.shard}] Done in {time.monotonic() - t0:.1f}s | stats={dict(stats)}")
+    print(f"[Shard {args.shard}] Done in {time.monotonic() - t0:.1f}s | stats={dict(stats)}", flush=True)
     if args.num_shards == 1:
         merge_shards(args.out_dir, args.tag, 1)
 

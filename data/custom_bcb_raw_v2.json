@@ -1,0 +1,939 @@
+[
+  {
+    "task_id": "MergeV2/1",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `orders` with `catalog` on `item_id`.\n`orders` has `item_id` and `qty`; `catalog` has `item_id`, `category`, and `unit_price`.\nIgnore rows where `item_id` is missing in `orders`, fill missing `unit_price` and `qty` with 0, and fill missing `category` with 'Unassigned'.\nCompute `revenue = qty * unit_price`, aggregate total `revenue` by `category`, round `revenue` to 2 decimals, and sort alphabetically by `category`.\nReturn a pandas DataFrame with exactly ['category', 'revenue'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(orders: pd.DataFrame, catalog: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(orders: pd.DataFrame, catalog: pd.DataFrame):",
+    "canonical_solution": "work = orders.dropna(subset=['item_id']).copy()\nwork['qty'] = pd.to_numeric(work['qty'], errors='coerce').fillna(0.0)\nmerged = work.merge(catalog, on='item_id', how='left')\nmerged['category'] = merged['category'].fillna('Unassigned')\nmerged['unit_price'] = pd.to_numeric(merged['unit_price'], errors='coerce').fillna(0.0)\nmerged['revenue'] = merged['qty'] * merged['unit_price']\nout = merged.groupby('category', as_index=False, sort=True)['revenue'].sum()\nout['revenue'] = out['revenue'].round(2)\nreturn out[['category', 'revenue']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['category', 'revenue'])\n        self.assertEqual(res['category'].tolist(), [e['category'] for e in expected])\n        for a, b in zip(res['revenue'], [e['revenue'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'item_id': 'K1', 'qty': 4}, {'item_id': 'K1', 'qty': 6}, {'item_id': 'K2', 'qty': 5}], [{'item_id': 'K1', 'category': 'Alpha', 'unit_price': 2.5}, {'item_id': 'K2', 'category': 'Beta', 'unit_price': 3.0}], [{'category': 'Alpha', 'revenue': 25.0}, {'category': 'Beta', 'revenue': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'item_id': 'K1', 'qty': 3}, {'item_id': 'MISS', 'qty': 10}, {'item_id': None, 'qty': 99}], [{'item_id': 'K1', 'category': 'Alpha', 'unit_price': 4.0}], [{'category': 'Alpha', 'revenue': 12.0}, {'category': 'Unassigned', 'revenue': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/1",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `records` containing `store`, `quarter`, and `profit`.\nDrop rows where `profit` is non-numeric or negative.\nUse `pivot_table` with index=`store`, columns=`quarter`, values=`profit`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `store` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['store'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "work = records.copy()\nwork['profit'] = pd.to_numeric(work['profit'], errors='coerce').astype(float)\nwork = work.dropna(subset=['store', 'quarter', 'profit'])\nwork = work[work['profit'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['store'])\npiv = pd.pivot_table(\n    work, index='store', columns='quarter', values='profit',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['store'], r_exp['store'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'store': 'B', 'quarter': 'X', 'profit': 10}, {'store': 'A', 'quarter': 'Y', 'profit': 20}, {'store': 'A', 'quarter': 'X', 'profit': 30}], ['store', 'X', 'Y'], [{'store': 'A', 'X': 30.0, 'Y': 20.0}, {'store': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'store': 'A', 'quarter': 'X', 'profit': 12}, {'store': 'A', 'quarter': 'X', 'profit': -5}, {'store': 'B', 'quarter': 'Y', 'profit': 'bad'}, {'store': 'B', 'quarter': 'X', 'profit': 8}], ['store', 'X'], [{'store': 'A', 'X': 12.0}, {'store': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'store': 'A', 'quarter': 'X', 'profit': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['store'])\n"
+  },
+  {
+    "task_id": "RollingV2/1",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `df` ascending by `day` and clean `demand` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `3`-period trailing rolling `mean` (`min_periods=1`) stored in `rolling_mean`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['day', 'demand', 'rolling_mean'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame):",
+    "canonical_solution": "work = df.sort_values('day').reset_index(drop=True).copy()\nwork['demand'] = pd.to_numeric(work['demand'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_mean'] = work['demand'].rolling(window=3, min_periods=1).mean().round(3)\nreturn work[['day', 'demand', 'rolling_mean']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['day', 'demand', 'rolling_mean'])\n        self.assertEqual(res['day'].tolist(), [r['day'] for r in exp])\n        for a, b in zip(res['rolling_mean'], [r['rolling_mean'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'day': 3, 'demand': 30}, {'day': 1, 'demand': 10}, {'day': 2, 'demand': 20}, {'day': 4, 'demand': 40}], [{'day': 1, 'demand': 10.0, 'rolling_mean': 10.0}, {'day': 2, 'demand': 20.0, 'rolling_mean': 15.0}, {'day': 3, 'demand': 30.0, 'rolling_mean': 20.0}, {'day': 4, 'demand': 40.0, 'rolling_mean': 30.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'day': 1, 'demand': 'bad'}, {'day': 2, 'demand': 12}, {'day': 3, 'demand': None}, {'day': 4, 'demand': 24}], [{'day': 1, 'demand': 0.0, 'rolling_mean': 0.0}, {'day': 2, 'demand': 12.0, 'rolling_mean': 6.0}, {'day': 3, 'demand': 12.0, 'rolling_mean': 8.0}, {'day': 4, 'demand': 24.0, 'rolling_mean': 16.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/1",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop rows from `sales` where `month` or `revenue` is NaN or non-numeric.\nFit `sklearn.linear_model.LinearRegression` predicting `revenue` from `month`.\nReturn a dict {'slope': float, 'intercept': float, 'prediction': float} predicting at `target_x`, each rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(sales: pd.DataFrame, target_x: float = 6.0):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(sales: pd.DataFrame, target_x: float = 6.0):",
+    "canonical_solution": "work = sales.copy()\nwork['month'] = pd.to_numeric(work['month'], errors='coerce')\nwork['revenue'] = pd.to_numeric(work['revenue'], errors='coerce')\nwork = work.dropna(subset=['month', 'revenue'])\nX = work[['month']].to_numpy(dtype=float)\ny = work['revenue'].to_numpy(dtype=float)\nmodel = LinearRegression().fit(X, y)\npred = float(model.predict(np.array([[float(target_x)]]))[0])\nreturn {\n    'slope': round(float(model.coef_[0]), 4),\n    'intercept': round(float(model.intercept_), 4),\n    'prediction': round(pred, 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_exact_linear_fit(self):\n        res = task_func(pd.DataFrame([{'month': 1, 'revenue': 12}, {'month': 2, 'revenue': 14}, {'month': 3, 'revenue': 16}, {'month': 4, 'revenue': 18}]))\n        self.assertIs(type(res), dict)\n        self.assertAlmostEqual(res['slope'], 2.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 10.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 22.0, places=4)\n\n    def test_nan_drop_and_custom_target(self):\n        res = task_func(pd.DataFrame([{'month': 1, 'revenue': 12}, {'month': 2, 'revenue': 14}, {'month': 3, 'revenue': 16}, {'month': 4, 'revenue': 'bad'}]), target_x=10.0)\n        self.assertAlmostEqual(res['slope'], 2.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 30.0, places=4)\n"
+  },
+  {
+    "task_id": "PlotV2/1",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a `bar` chart of `products` (`labels`) vs `revenue` (`values`) using `matplotlib`.\nExclude any pair where `values` is NaN or negative, and plot the remaining pairs in their original order.\nSet y-axis lower limit to 0, set the title to 'Products Summary', and return ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):",
+    "canonical_solution": "clean_labels, clean_vals = [], []\nfor lbl, val in zip(labels, values):\n    try:\n        v = float(val)\n    except (TypeError, ValueError):\n        continue\n    if np.isfinite(v) and v >= 0:\n        clean_labels.append(str(lbl))\n        clean_vals.append(v)\n_, ax = plt.subplots(figsize=(6, 4))\nax.bar(clean_labels, clean_vals)\nax.set_ylim(0, max(clean_vals) * 1.1 if clean_vals else 1)\nax.set_title('Products Summary')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_normal_bars(self):\n        ax = task_func(['A', 'B', 'C'], [10, 25, 15])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 3)\n        np.testing.assert_allclose([p.get_height() for p in ax.patches], [10, 25, 15])\n        self.assertEqual(ax.get_title(), 'Products Summary')\n        self.assertEqual(ax.get_ylim()[0], 0.0)\n        plt.close(ax.figure)\n\n    def test_negative_and_nan_filtered(self):\n        ax = task_func(['A', 'B', 'C', 'D'], [5, np.nan, -2, 12])\n        self.assertEqual(len(ax.patches), 2)\n        np.testing.assert_allclose([p.get_height() for p in ax.patches], [5, 12])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/1",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove NaN/non-finite values from 1D numeric `readings` (#1 sensor batch).\nIf fewer than 2 values remain or all finite values are identical (std == 0), return a 1D NumPy float array of zeros matching the cleaned length.\nOtherwise compute `scipy.stats.zscore` and return a 1D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):",
+    "canonical_solution": "arr = np.asarray(readings, dtype=float)\narr = arr[np.isfinite(arr)]\nif arr.size < 2 or np.allclose(arr, arr[0]):\n    return np.zeros(arr.size, dtype=float)\nreturn np.round(zscore(arr), 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_zscore_with_nan(self):\n        res = task_func([10.0, 20.0, 30.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [-1.2247, 0.0, 1.2247], atol=1e-4)\n\n    def test_constant_zero_std(self):\n        res = task_func([5.0, 5.0, np.nan, 5.0])\n        np.testing.assert_allclose(res, [0.0, 0.0, 0.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/1",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean 1D numeric sequence `latencies` by replacing non-finite entries with the median of finite values (return empty float array if none are finite).\nClip the array to the `[5, 95]` percentiles computed via `np.percentile`.\nReturn a 1D NumPy float array rounded to 2 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(latencies):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(latencies):",
+    "canonical_solution": "arr = np.asarray(latencies, dtype=float).ravel()\nfinite = arr[np.isfinite(arr)]\nif finite.size == 0:\n    return np.array([], dtype=float)\nmed = float(np.median(finite))\nclean = np.where(np.isfinite(arr), arr, med)\nlo, hi = np.percentile(clean, [5, 95])\nreturn np.round(np.clip(clean, lo, hi), 2)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_percentile_clip_and_nan(self):\n        res = task_func([1.0, 10.0, 12.0, 14.0, 16.0, 100.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [3.7, 10.0, 12.0, 14.0, 16.0, 74.8, 13.0], atol=1e-2)\n\n    def test_all_nan_empty(self):\n        res = task_func([np.nan, np.inf])\n        self.assertEqual(res.size, 0)\n"
+  },
+  {
+    "task_id": "ParseV2/1",
+    "libs": [
+      "pandas",
+      "re",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate rows in `records` having `code` and `duration_ms` columns.\nA valid `code` must match `EVT-YYYYMMDD-WORD` where `WORD` is uppercase `[A-Z]+` and `YYYYMMDD` is a valid calendar date.\nIgnore invalid codes, impossible dates, and rows with non-numeric or `< 10` duration_ms.\nGroup by Python `date` sorted chronologically and return a pandas DataFrame with ['date', 'count', 'avg_ms'] (rounded to 2 decimals).\nYou should write self-contained code starting with:\n```python\nimport re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "rows = []\npat = re.compile(r'^EVT-(\\d{8})-[A-Z]+$')\nfor r in records.itertuples(index=False):\n    m = pat.match(str(r.code).strip())\n    if not m:\n        continue\n    try:\n        d = datetime.strptime(m.group(1), '%Y%m%d').date()\n    except ValueError:\n        continue\n    try:\n        ms = float(r.duration_ms)\n    except (TypeError, ValueError):\n        continue\n    if not (ms == ms) or ms < 10:\n        continue\n    rows.append((d, ms))\nif not rows:\n    return pd.DataFrame(columns=['date', 'count', 'avg_ms'])\ndf = pd.DataFrame(rows, columns=['date', 'duration_ms'])\nout = df.groupby('date', as_index=False, sort=True).agg(\n    count=('duration_ms', 'size'),\n    avg_ms=('duration_ms', 'mean'),\n)\nout['avg_ms'] = out['avg_ms'].round(2)\nreturn out[['date', 'count', 'avg_ms']]",
+    "test": "import unittest\nimport pandas as pd\nfrom datetime import date\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_traps(self):\n        res = task_func(pd.DataFrame([{'code': 'EVT-20260410-API', 'duration_ms': 20}, {'code': 'EVT-20260410-WEB', 'duration_ms': 40}, {'code': 'EVT-20260230-API', 'duration_ms': 999}, {'code': 'EVT-20260412-bad', 'duration_ms': 999}, {'code': 'EVT-20260412-OK', 'duration_ms': 5}]))\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n        self.assertEqual(res['date'].tolist(), [date(2026, 4, 10)])\n        self.assertEqual(res['count'].tolist(), [2])\n        self.assertAlmostEqual(float(res['avg_ms'].iloc[0]), 30.0, places=2)\n\n    def test_empty_returns_schema(self):\n        res = task_func(pd.DataFrame([{'code': 'bad', 'duration_ms': 100}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n"
+  },
+  {
+    "task_id": "MergeV2/2",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `usage` with `plans` on `plan_id`.\n`usage` has `plan_id` and `hours`; `plans` has `plan_id`, `tier`, and `rate`.\nIgnore rows where `plan_id` is missing in `usage`, fill missing `rate` and `hours` with 0, and fill missing `tier` with 'Unassigned'.\nCompute `cost = hours * rate`, aggregate total `cost` by `tier`, round `cost` to 1 decimals, and sort alphabetically by `tier`.\nReturn a pandas DataFrame with exactly ['tier', 'cost'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(usage: pd.DataFrame, plans: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(usage: pd.DataFrame, plans: pd.DataFrame):",
+    "canonical_solution": "work = usage.dropna(subset=['plan_id']).copy()\nwork['hours'] = pd.to_numeric(work['hours'], errors='coerce').fillna(0.0)\nmerged = work.merge(plans, on='plan_id', how='left')\nmerged['tier'] = merged['tier'].fillna('Unassigned')\nmerged['rate'] = pd.to_numeric(merged['rate'], errors='coerce').fillna(0.0)\nmerged['cost'] = merged['hours'] * merged['rate']\nout = merged.groupby('tier', as_index=False, sort=True)['cost'].sum()\nout['cost'] = out['cost'].round(1)\nreturn out[['tier', 'cost']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['tier', 'cost'])\n        self.assertEqual(res['tier'].tolist(), [e['tier'] for e in expected])\n        for a, b in zip(res['cost'], [e['cost'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'plan_id': 'K1', 'hours': 4}, {'plan_id': 'K1', 'hours': 6}, {'plan_id': 'K2', 'hours': 5}], [{'plan_id': 'K1', 'tier': 'Alpha', 'rate': 2.5}, {'plan_id': 'K2', 'tier': 'Beta', 'rate': 3.0}], [{'tier': 'Alpha', 'cost': 25.0}, {'tier': 'Beta', 'cost': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'plan_id': 'K1', 'hours': 3}, {'plan_id': 'MISS', 'hours': 10}, {'plan_id': None, 'hours': 99}], [{'plan_id': 'K1', 'tier': 'Alpha', 'rate': 4.0}], [{'tier': 'Alpha', 'cost': 12.0}, {'tier': 'Unassigned', 'cost': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/2",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `logs` containing `service`, `env`, and `errors`.\nDrop rows where `errors` is non-numeric or negative.\nUse `pivot_table` with index=`service`, columns=`env`, values=`errors`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `service` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['service'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(logs: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(logs: pd.DataFrame):",
+    "canonical_solution": "work = logs.copy()\nwork['errors'] = pd.to_numeric(work['errors'], errors='coerce').astype(float)\nwork = work.dropna(subset=['service', 'env', 'errors'])\nwork = work[work['errors'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['service'])\npiv = pd.pivot_table(\n    work, index='service', columns='env', values='errors',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['service'], r_exp['service'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'service': 'B', 'env': 'X', 'errors': 10}, {'service': 'A', 'env': 'Y', 'errors': 20}, {'service': 'A', 'env': 'X', 'errors': 30}], ['service', 'X', 'Y'], [{'service': 'A', 'X': 30.0, 'Y': 20.0}, {'service': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'service': 'A', 'env': 'X', 'errors': 12}, {'service': 'A', 'env': 'X', 'errors': -5}, {'service': 'B', 'env': 'Y', 'errors': 'bad'}, {'service': 'B', 'env': 'X', 'errors': 8}], ['service', 'X'], [{'service': 'A', 'X': 12.0}, {'service': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'service': 'A', 'env': 'X', 'errors': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['service'])\n"
+  },
+  {
+    "task_id": "RollingV2/2",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `series_df` ascending by `step` and clean `price` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `2`-period trailing rolling `mean` (`min_periods=1`) stored in `rolling_mean`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['step', 'price', 'rolling_mean'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(series_df: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(series_df: pd.DataFrame):",
+    "canonical_solution": "work = series_df.sort_values('step').reset_index(drop=True).copy()\nwork['price'] = pd.to_numeric(work['price'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_mean'] = work['price'].rolling(window=2, min_periods=1).mean().round(3)\nreturn work[['step', 'price', 'rolling_mean']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['step', 'price', 'rolling_mean'])\n        self.assertEqual(res['step'].tolist(), [r['step'] for r in exp])\n        for a, b in zip(res['rolling_mean'], [r['rolling_mean'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'step': 3, 'price': 30}, {'step': 1, 'price': 10}, {'step': 2, 'price': 20}, {'step': 4, 'price': 40}], [{'step': 1, 'price': 10.0, 'rolling_mean': 10.0}, {'step': 2, 'price': 20.0, 'rolling_mean': 15.0}, {'step': 3, 'price': 30.0, 'rolling_mean': 25.0}, {'step': 4, 'price': 40.0, 'rolling_mean': 35.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'step': 1, 'price': 'bad'}, {'step': 2, 'price': 12}, {'step': 3, 'price': None}, {'step': 4, 'price': 24}], [{'step': 1, 'price': 0.0, 'rolling_mean': 0.0}, {'step': 2, 'price': 12.0, 'rolling_mean': 6.0}, {'step': 3, 'price': 12.0, 'rolling_mean': 12.0}, {'step': 4, 'price': 24.0, 'rolling_mean': 18.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/2",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop rows from `loads` where `day` or `tons` is NaN or non-numeric.\nFit `sklearn.linear_model.LinearRegression` predicting `tons` from `day`.\nReturn a dict {'slope': float, 'intercept': float, 'prediction': float} predicting at `target_x`, each rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(loads: pd.DataFrame, target_x: float = 5.0):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(loads: pd.DataFrame, target_x: float = 5.0):",
+    "canonical_solution": "work = loads.copy()\nwork['day'] = pd.to_numeric(work['day'], errors='coerce')\nwork['tons'] = pd.to_numeric(work['tons'], errors='coerce')\nwork = work.dropna(subset=['day', 'tons'])\nX = work[['day']].to_numpy(dtype=float)\ny = work['tons'].to_numpy(dtype=float)\nmodel = LinearRegression().fit(X, y)\npred = float(model.predict(np.array([[float(target_x)]]))[0])\nreturn {\n    'slope': round(float(model.coef_[0]), 4),\n    'intercept': round(float(model.intercept_), 4),\n    'prediction': round(pred, 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_exact_linear_fit(self):\n        res = task_func(pd.DataFrame([{'day': 1, 'tons': 18}, {'day': 2, 'tons': 21}, {'day': 3, 'tons': 24}, {'day': 4, 'tons': 27}]))\n        self.assertIs(type(res), dict)\n        self.assertAlmostEqual(res['slope'], 3.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 15.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 30.0, places=4)\n\n    def test_nan_drop_and_custom_target(self):\n        res = task_func(pd.DataFrame([{'day': 1, 'tons': 18}, {'day': 2, 'tons': 21}, {'day': 3, 'tons': 24}, {'day': 4, 'tons': 'bad'}]), target_x=10.0)\n        self.assertAlmostEqual(res['slope'], 3.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 45.0, places=4)\n"
+  },
+  {
+    "task_id": "PlotV2/2",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a `barh` chart of `regions` (`labels`) vs `orders` (`values`) using `matplotlib`.\nExclude any pair where `values` is NaN or negative, and plot the remaining pairs in their original order.\nSet x-axis lower limit to 0, set the title to 'Regions Summary', and return ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):",
+    "canonical_solution": "clean_labels, clean_vals = [], []\nfor lbl, val in zip(labels, values):\n    try:\n        v = float(val)\n    except (TypeError, ValueError):\n        continue\n    if np.isfinite(v) and v >= 0:\n        clean_labels.append(str(lbl))\n        clean_vals.append(v)\n_, ax = plt.subplots(figsize=(6, 4))\nax.barh(clean_labels, clean_vals)\nax.set_xlim(0, max(clean_vals) * 1.1 if clean_vals else 1)\nax.set_title('Regions Summary')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_normal_bars(self):\n        ax = task_func(['A', 'B', 'C'], [10, 25, 15])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 3)\n        np.testing.assert_allclose([p.get_width() for p in ax.patches], [10, 25, 15])\n        self.assertEqual(ax.get_title(), 'Regions Summary')\n        self.assertEqual(ax.get_xlim()[0], 0.0)\n        plt.close(ax.figure)\n\n    def test_negative_and_nan_filtered(self):\n        ax = task_func(['A', 'B', 'C', 'D'], [5, np.nan, -2, 12])\n        self.assertEqual(len(ax.patches), 2)\n        np.testing.assert_allclose([p.get_width() for p in ax.patches], [5, 12])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/2",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop any index where either `x` or `y` is non-finite (dataset #2).\nIf fewer than 2 valid pairs remain or either vector has zero variance, return `(0.0, 1.0)`.\nOtherwise return `(r, p_value)` from `scipy.stats.pearsonr`, both as Python floats rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\nxa, ya = xa[mask], ya[mask]\nif xa.size < 2 or np.allclose(xa, xa[0]) or np.allclose(ya, ya[0]):\n    return (0.0, 1.0)\nr, p = pearsonr(xa, ya)\nreturn (round(float(r), 4), round(float(p), 4))",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_corr_with_nan(self):\n        r, p = task_func([1.0, 2.0, 3.0, 4.0, float('nan')], [3.0, 5.0, 7.0, 9.0, 99.0])\n        self.assertAlmostEqual(r, 1.0, places=4)\n        self.assertAlmostEqual(p, 0.0, places=4)\n\n    def test_constant_guard(self):\n        self.assertEqual(task_func([5, 5, 5], [1, 2, 3]), (0.0, 1.0))\n"
+  },
+  {
+    "task_id": "NumpyV2/2",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D numeric array `matrix` (batch #2), convert it to `float` and replace any NaN with 0.0.\nL2-normalize each row (`row / norm(row)`). Leave rows with zero L2 norm as all zeros (do not produce NaNs).\nReturn the normalized 2D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(matrix):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(matrix):",
+    "canonical_solution": "arr = np.nan_to_num(np.asarray(matrix, dtype=float), nan=0.0)\nif arr.ndim != 2:\n    raise ValueError('Expected 2D matrix')\nnorms = np.linalg.norm(arr, axis=1, keepdims=True)\nsafe = np.where(norms == 0.0, 1.0, norms)\nout = np.where(norms == 0.0, 0.0, arr / safe)\nreturn np.round(out, 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_row_l2_and_zero_guard(self):\n        res = task_func([[3.0, 4.0], [0.0, 0.0], [float('nan'), 6.0]])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [[0.6, 0.8], [0.0, 0.0], [0.0, 1.0]], atol=1e-4)\n\n    def test_bad_ndim_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, 2.0, 3.0])\n"
+  },
+  {
+    "task_id": "ParseV2/2",
+    "libs": [
+      "pandas",
+      "re",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate rows in `records` having `code` and `duration_ms` columns.\nA valid `code` must match `LOG-YYYYMMDD-WORD` where `WORD` is uppercase `[A-Z]+` and `YYYYMMDD` is a valid calendar date.\nIgnore invalid codes, impossible dates, and rows with non-numeric or `< 15` duration_ms.\nGroup by Python `date` sorted chronologically and return a pandas DataFrame with ['date', 'count', 'avg_ms'] (rounded to 2 decimals).\nYou should write self-contained code starting with:\n```python\nimport re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "rows = []\npat = re.compile(r'^LOG-(\\d{8})-[A-Z]+$')\nfor r in records.itertuples(index=False):\n    m = pat.match(str(r.code).strip())\n    if not m:\n        continue\n    try:\n        d = datetime.strptime(m.group(1), '%Y%m%d').date()\n    except ValueError:\n        continue\n    try:\n        ms = float(r.duration_ms)\n    except (TypeError, ValueError):\n        continue\n    if not (ms == ms) or ms < 15:\n        continue\n    rows.append((d, ms))\nif not rows:\n    return pd.DataFrame(columns=['date', 'count', 'avg_ms'])\ndf = pd.DataFrame(rows, columns=['date', 'duration_ms'])\nout = df.groupby('date', as_index=False, sort=True).agg(\n    count=('duration_ms', 'size'),\n    avg_ms=('duration_ms', 'mean'),\n)\nout['avg_ms'] = out['avg_ms'].round(2)\nreturn out[['date', 'count', 'avg_ms']]",
+    "test": "import unittest\nimport pandas as pd\nfrom datetime import date\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_traps(self):\n        res = task_func(pd.DataFrame([{'code': 'LOG-20260410-API', 'duration_ms': 25}, {'code': 'LOG-20260410-WEB', 'duration_ms': 45}, {'code': 'LOG-20260230-API', 'duration_ms': 999}, {'code': 'LOG-20260412-bad', 'duration_ms': 999}, {'code': 'LOG-20260412-OK', 'duration_ms': 10}]))\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n        self.assertEqual(res['date'].tolist(), [date(2026, 4, 10)])\n        self.assertEqual(res['count'].tolist(), [2])\n        self.assertAlmostEqual(float(res['avg_ms'].iloc[0]), 35.0, places=2)\n\n    def test_empty_returns_schema(self):\n        res = task_func(pd.DataFrame([{'code': 'bad', 'duration_ms': 100}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n"
+  },
+  {
+    "task_id": "MergeV2/3",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `shipments` with `rates` on `route_id`.\n`shipments` has `route_id` and `weight`; `rates` has `route_id`, `region`, and `per_kg`.\nIgnore rows where `route_id` is missing in `shipments`, fill missing `per_kg` and `weight` with 0, and fill missing `region` with 'Unassigned'.\nCompute `fee = weight * per_kg`, aggregate total `fee` by `region`, round `fee` to 2 decimals, and sort alphabetically by `region`.\nReturn a pandas DataFrame with exactly ['region', 'fee'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(shipments: pd.DataFrame, rates: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(shipments: pd.DataFrame, rates: pd.DataFrame):",
+    "canonical_solution": "work = shipments.dropna(subset=['route_id']).copy()\nwork['weight'] = pd.to_numeric(work['weight'], errors='coerce').fillna(0.0)\nmerged = work.merge(rates, on='route_id', how='left')\nmerged['region'] = merged['region'].fillna('Unassigned')\nmerged['per_kg'] = pd.to_numeric(merged['per_kg'], errors='coerce').fillna(0.0)\nmerged['fee'] = merged['weight'] * merged['per_kg']\nout = merged.groupby('region', as_index=False, sort=True)['fee'].sum()\nout['fee'] = out['fee'].round(2)\nreturn out[['region', 'fee']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['region', 'fee'])\n        self.assertEqual(res['region'].tolist(), [e['region'] for e in expected])\n        for a, b in zip(res['fee'], [e['fee'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'route_id': 'K1', 'weight': 4}, {'route_id': 'K1', 'weight': 6}, {'route_id': 'K2', 'weight': 5}], [{'route_id': 'K1', 'region': 'Alpha', 'per_kg': 2.5}, {'route_id': 'K2', 'region': 'Beta', 'per_kg': 3.0}], [{'region': 'Alpha', 'fee': 25.0}, {'region': 'Beta', 'fee': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'route_id': 'K1', 'weight': 3}, {'route_id': 'MISS', 'weight': 10}, {'route_id': None, 'weight': 99}], [{'route_id': 'K1', 'region': 'Alpha', 'per_kg': 4.0}], [{'region': 'Alpha', 'fee': 12.0}, {'region': 'Unassigned', 'fee': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/3",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `grades` containing `campus`, `subject`, and `score`.\nDrop rows where `score` is non-numeric or negative.\nUse `pivot_table` with index=`campus`, columns=`subject`, values=`score`, aggfunc='mean', and fill_value=0.0.\nReset the index, ensure `campus` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['campus'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(grades: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(grades: pd.DataFrame):",
+    "canonical_solution": "work = grades.copy()\nwork['score'] = pd.to_numeric(work['score'], errors='coerce').astype(float)\nwork = work.dropna(subset=['campus', 'subject', 'score'])\nwork = work[work['score'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['campus'])\npiv = pd.pivot_table(\n    work, index='campus', columns='subject', values='score',\n    aggfunc='mean', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['campus'], r_exp['campus'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'campus': 'B', 'subject': 'X', 'score': 10}, {'campus': 'A', 'subject': 'Y', 'score': 20}, {'campus': 'A', 'subject': 'X', 'score': 30}], ['campus', 'X', 'Y'], [{'campus': 'A', 'X': 30.0, 'Y': 20.0}, {'campus': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'campus': 'A', 'subject': 'X', 'score': 12}, {'campus': 'A', 'subject': 'X', 'score': -5}, {'campus': 'B', 'subject': 'Y', 'score': 'bad'}, {'campus': 'B', 'subject': 'X', 'score': 8}], ['campus', 'X'], [{'campus': 'A', 'X': 12.0}, {'campus': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'campus': 'A', 'subject': 'X', 'score': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['campus'])\n"
+  },
+  {
+    "task_id": "RollingV2/3",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `telemetry` ascending by `seq` and clean `cpu` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `3`-period trailing rolling `max` (`min_periods=1`) stored in `rolling_max`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['seq', 'cpu', 'rolling_max'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(telemetry: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(telemetry: pd.DataFrame):",
+    "canonical_solution": "work = telemetry.sort_values('seq').reset_index(drop=True).copy()\nwork['cpu'] = pd.to_numeric(work['cpu'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_max'] = work['cpu'].rolling(window=3, min_periods=1).max().round(3)\nreturn work[['seq', 'cpu', 'rolling_max']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['seq', 'cpu', 'rolling_max'])\n        self.assertEqual(res['seq'].tolist(), [r['seq'] for r in exp])\n        for a, b in zip(res['rolling_max'], [r['rolling_max'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'seq': 3, 'cpu': 30}, {'seq': 1, 'cpu': 10}, {'seq': 2, 'cpu': 20}, {'seq': 4, 'cpu': 40}], [{'seq': 1, 'cpu': 10.0, 'rolling_max': 10.0}, {'seq': 2, 'cpu': 20.0, 'rolling_max': 20.0}, {'seq': 3, 'cpu': 30.0, 'rolling_max': 30.0}, {'seq': 4, 'cpu': 40.0, 'rolling_max': 40.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'seq': 1, 'cpu': 'bad'}, {'seq': 2, 'cpu': 12}, {'seq': 3, 'cpu': None}, {'seq': 4, 'cpu': 24}], [{'seq': 1, 'cpu': 0.0, 'rolling_max': 0.0}, {'seq': 2, 'cpu': 12.0, 'rolling_max': 12.0}, {'seq': 3, 'cpu': 12.0, 'rolling_max': 12.0}, {'seq': 4, 'cpu': 24.0, 'rolling_max': 24.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/3",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop rows from `traffic` where `hour` or `hits` is NaN or non-numeric.\nFit `sklearn.linear_model.LinearRegression` predicting `hits` from `hour`.\nReturn a dict {'slope': float, 'intercept': float, 'prediction': float} predicting at `target_x`, each rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(traffic: pd.DataFrame, target_x: float = 7.0):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(traffic: pd.DataFrame, target_x: float = 7.0):",
+    "canonical_solution": "work = traffic.copy()\nwork['hour'] = pd.to_numeric(work['hour'], errors='coerce')\nwork['hits'] = pd.to_numeric(work['hits'], errors='coerce')\nwork = work.dropna(subset=['hour', 'hits'])\nX = work[['hour']].to_numpy(dtype=float)\ny = work['hits'].to_numpy(dtype=float)\nmodel = LinearRegression().fit(X, y)\npred = float(model.predict(np.array([[float(target_x)]]))[0])\nreturn {\n    'slope': round(float(model.coef_[0]), 4),\n    'intercept': round(float(model.intercept_), 4),\n    'prediction': round(pred, 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_exact_linear_fit(self):\n        res = task_func(pd.DataFrame([{'hour': 1, 'hits': 24}, {'hour': 2, 'hits': 28}, {'hour': 3, 'hits': 32}, {'hour': 4, 'hits': 36}]))\n        self.assertIs(type(res), dict)\n        self.assertAlmostEqual(res['slope'], 4.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 20.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 48.0, places=4)\n\n    def test_nan_drop_and_custom_target(self):\n        res = task_func(pd.DataFrame([{'hour': 1, 'hits': 24}, {'hour': 2, 'hits': 28}, {'hour': 3, 'hits': 32}, {'hour': 4, 'hits': 'bad'}]), target_x=10.0)\n        self.assertAlmostEqual(res['slope'], 4.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 60.0, places=4)\n"
+  },
+  {
+    "task_id": "PlotV2/3",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove non-finite (NaN/inf) entries from 1D numeric sequence `values`.\nPlot a histogram on a `matplotlib.axes.Axes` using `bins=4` and title 'Latencies Distribution'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(values):",
+    "canonical_solution": "arr = np.asarray(values, dtype=float)\narr = arr[np.isfinite(arr)]\n_, ax = plt.subplots(figsize=(6, 4))\nax.hist(arr, bins=4)\nax.set_title('Latencies Distribution')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_histogram_bins_and_counts(self):\n        ax = task_func([1, 2, 3, 4, 5, 6, 7, 8])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 4)\n        self.assertAlmostEqual(sum(p.get_height() for p in ax.patches), 8.0)\n        self.assertEqual(ax.get_title(), 'Latencies Distribution')\n        plt.close(ax.figure)\n\n    def test_nan_filtered(self):\n        ax = task_func([1, np.nan, 2, np.inf, 3, 4])\n        self.assertAlmostEqual(sum(p.get_height() for p in ax.patches), 4.0)\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/3",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove non-finite pairs from `(x, y)` (calibration #3) and run `scipy.stats.linregress`.\nIf fewer than 2 valid pairs remain or all `x` values are identical, raise `ValueError`.\nReturn a dict {'slope': float, 'intercept': float, 'r_value': float} rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import linregress\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import linregress\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\nxa, ya = xa[mask], ya[mask]\nif xa.size < 2 or np.allclose(xa, xa[0]):\n    raise ValueError('Insufficient variation for linear regression')\nres = linregress(xa, ya)\nreturn {\n    'slope': round(float(res.slope), 4),\n    'intercept': round(float(res.intercept), 4),\n    'r_value': round(float(res.rvalue), 4),\n}",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_linregress(self):\n        res = task_func([0.0, 1.0, 2.0, 3.0, float('nan')], [1.0, 4.0, 7.0, 10.0, 100.0])\n        self.assertAlmostEqual(res['slope'], 3.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 1.0, places=4)\n        self.assertAlmostEqual(res['r_value'], 1.0, places=4)\n\n    def test_degenerate_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([2.0, 2.0, np.nan], [1.0, 2.0, 3.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/3",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D array `docs` (N x D) and 1D `query` (D,), compute cosine similarity between `query` and each row of `docs` (case #3).\nTreat any zero-norm doc row (or zero-norm query) as having similarity 0.0.\nReturn a Python `list[int]` of the top `min(k, N)` row indices sorted by descending similarity (break ties by smaller row index).\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(docs, query, k=2):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(docs, query, k=2):",
+    "canonical_solution": "d = np.asarray(docs, dtype=float)\nq = np.asarray(query, dtype=float)\nif d.shape[0] == 0 or k <= 0:\n    return []\nq_norm = float(np.linalg.norm(q))\nd_norms = np.linalg.norm(d, axis=1)\nsims = np.zeros(d.shape[0], dtype=float)\nif q_norm > 0:\n    nz = d_norms > 0\n    sims[nz] = (d[nz] @ q) / (d_norms[nz] * q_norm)\norder = sorted(range(d.shape[0]), key=lambda i: (-round(float(sims[i]), 12), i))\nreturn order[:min(k, d.shape[0])]",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_topk_cosine(self):\n        res = task_func([[1.0, 0.0], [0.0, 0.0], [0.8, 0.6], [1.0, 0.0]], [1.0, 0.6000000000000001], k=2)\n        self.assertEqual(res, [2, 0])\n\n    def test_zero_query_tie_break(self):\n        self.assertEqual(task_func([[1, 0], [0, 1], [1, 1]], [0, 0], k=2), [0, 1])\n"
+  },
+  {
+    "task_id": "ParseV2/3",
+    "libs": [
+      "pandas",
+      "re",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate rows in `records` having `code` and `duration_ms` columns.\nA valid `code` must match `AUD-YYYYMMDD-WORD` where `WORD` is uppercase `[A-Z]+` and `YYYYMMDD` is a valid calendar date.\nIgnore invalid codes, impossible dates, and rows with non-numeric or `< 20` duration_ms.\nGroup by Python `date` sorted chronologically and return a pandas DataFrame with ['date', 'count', 'avg_ms'] (rounded to 2 decimals).\nYou should write self-contained code starting with:\n```python\nimport re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "rows = []\npat = re.compile(r'^AUD-(\\d{8})-[A-Z]+$')\nfor r in records.itertuples(index=False):\n    m = pat.match(str(r.code).strip())\n    if not m:\n        continue\n    try:\n        d = datetime.strptime(m.group(1), '%Y%m%d').date()\n    except ValueError:\n        continue\n    try:\n        ms = float(r.duration_ms)\n    except (TypeError, ValueError):\n        continue\n    if not (ms == ms) or ms < 20:\n        continue\n    rows.append((d, ms))\nif not rows:\n    return pd.DataFrame(columns=['date', 'count', 'avg_ms'])\ndf = pd.DataFrame(rows, columns=['date', 'duration_ms'])\nout = df.groupby('date', as_index=False, sort=True).agg(\n    count=('duration_ms', 'size'),\n    avg_ms=('duration_ms', 'mean'),\n)\nout['avg_ms'] = out['avg_ms'].round(2)\nreturn out[['date', 'count', 'avg_ms']]",
+    "test": "import unittest\nimport pandas as pd\nfrom datetime import date\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_traps(self):\n        res = task_func(pd.DataFrame([{'code': 'AUD-20260410-API', 'duration_ms': 30}, {'code': 'AUD-20260410-WEB', 'duration_ms': 50}, {'code': 'AUD-20260230-API', 'duration_ms': 999}, {'code': 'AUD-20260412-bad', 'duration_ms': 999}, {'code': 'AUD-20260412-OK', 'duration_ms': 15}]))\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n        self.assertEqual(res['date'].tolist(), [date(2026, 4, 10)])\n        self.assertEqual(res['count'].tolist(), [2])\n        self.assertAlmostEqual(float(res['avg_ms'].iloc[0]), 40.0, places=2)\n\n    def test_empty_returns_schema(self):\n        res = task_func(pd.DataFrame([{'code': 'bad', 'duration_ms': 100}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n"
+  },
+  {
+    "task_id": "MergeV2/4",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `clicks` with `campaigns` on `camp_id`.\n`clicks` has `camp_id` and `hits`; `campaigns` has `camp_id`, `channel`, and `cpc`.\nIgnore rows where `camp_id` is missing in `clicks`, fill missing `cpc` and `hits` with 0, and fill missing `channel` with 'Unassigned'.\nCompute `spend = hits * cpc`, aggregate total `spend` by `channel`, round `spend` to 1 decimals, and sort alphabetically by `channel`.\nReturn a pandas DataFrame with exactly ['channel', 'spend'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(clicks: pd.DataFrame, campaigns: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(clicks: pd.DataFrame, campaigns: pd.DataFrame):",
+    "canonical_solution": "work = clicks.dropna(subset=['camp_id']).copy()\nwork['hits'] = pd.to_numeric(work['hits'], errors='coerce').fillna(0.0)\nmerged = work.merge(campaigns, on='camp_id', how='left')\nmerged['channel'] = merged['channel'].fillna('Unassigned')\nmerged['cpc'] = pd.to_numeric(merged['cpc'], errors='coerce').fillna(0.0)\nmerged['spend'] = merged['hits'] * merged['cpc']\nout = merged.groupby('channel', as_index=False, sort=True)['spend'].sum()\nout['spend'] = out['spend'].round(1)\nreturn out[['channel', 'spend']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['channel', 'spend'])\n        self.assertEqual(res['channel'].tolist(), [e['channel'] for e in expected])\n        for a, b in zip(res['spend'], [e['spend'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'camp_id': 'K1', 'hits': 4}, {'camp_id': 'K1', 'hits': 6}, {'camp_id': 'K2', 'hits': 5}], [{'camp_id': 'K1', 'channel': 'Alpha', 'cpc': 2.5}, {'camp_id': 'K2', 'channel': 'Beta', 'cpc': 3.0}], [{'channel': 'Alpha', 'spend': 25.0}, {'channel': 'Beta', 'spend': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'camp_id': 'K1', 'hits': 3}, {'camp_id': 'MISS', 'hits': 10}, {'camp_id': None, 'hits': 99}], [{'camp_id': 'K1', 'channel': 'Alpha', 'cpc': 4.0}], [{'channel': 'Alpha', 'spend': 12.0}, {'channel': 'Unassigned', 'spend': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/4",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `sales` containing `region`, `channel`, and `revenue`.\nDrop rows where `revenue` is non-numeric or negative.\nUse `pivot_table` with index=`region`, columns=`channel`, values=`revenue`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `region` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['region'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(sales: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(sales: pd.DataFrame):",
+    "canonical_solution": "work = sales.copy()\nwork['revenue'] = pd.to_numeric(work['revenue'], errors='coerce').astype(float)\nwork = work.dropna(subset=['region', 'channel', 'revenue'])\nwork = work[work['revenue'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['region'])\npiv = pd.pivot_table(\n    work, index='region', columns='channel', values='revenue',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['region'], r_exp['region'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'region': 'B', 'channel': 'X', 'revenue': 10}, {'region': 'A', 'channel': 'Y', 'revenue': 20}, {'region': 'A', 'channel': 'X', 'revenue': 30}], ['region', 'X', 'Y'], [{'region': 'A', 'X': 30.0, 'Y': 20.0}, {'region': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'region': 'A', 'channel': 'X', 'revenue': 12}, {'region': 'A', 'channel': 'X', 'revenue': -5}, {'region': 'B', 'channel': 'Y', 'revenue': 'bad'}, {'region': 'B', 'channel': 'X', 'revenue': 8}], ['region', 'X'], [{'region': 'A', 'X': 12.0}, {'region': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'region': 'A', 'channel': 'X', 'revenue': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['region'])\n"
+  },
+  {
+    "task_id": "RollingV2/4",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `flow` ascending by `hour` and clean `volume` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `4`-period trailing rolling `mean` (`min_periods=1`) stored in `rolling_mean`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['hour', 'volume', 'rolling_mean'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(flow: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(flow: pd.DataFrame):",
+    "canonical_solution": "work = flow.sort_values('hour').reset_index(drop=True).copy()\nwork['volume'] = pd.to_numeric(work['volume'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_mean'] = work['volume'].rolling(window=4, min_periods=1).mean().round(3)\nreturn work[['hour', 'volume', 'rolling_mean']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['hour', 'volume', 'rolling_mean'])\n        self.assertEqual(res['hour'].tolist(), [r['hour'] for r in exp])\n        for a, b in zip(res['rolling_mean'], [r['rolling_mean'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'hour': 3, 'volume': 30}, {'hour': 1, 'volume': 10}, {'hour': 2, 'volume': 20}, {'hour': 4, 'volume': 40}], [{'hour': 1, 'volume': 10.0, 'rolling_mean': 10.0}, {'hour': 2, 'volume': 20.0, 'rolling_mean': 15.0}, {'hour': 3, 'volume': 30.0, 'rolling_mean': 20.0}, {'hour': 4, 'volume': 40.0, 'rolling_mean': 25.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'hour': 1, 'volume': 'bad'}, {'hour': 2, 'volume': 12}, {'hour': 3, 'volume': None}, {'hour': 4, 'volume': 24}], [{'hour': 1, 'volume': 0.0, 'rolling_mean': 0.0}, {'hour': 2, 'volume': 12.0, 'rolling_mean': 6.0}, {'hour': 3, 'volume': 12.0, 'rolling_mean': 8.0}, {'hour': 4, 'volume': 24.0, 'rolling_mean': 12.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/4",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop rows from `output` where `week` or `units` is NaN or non-numeric.\nFit `sklearn.linear_model.LinearRegression` predicting `units` from `week`.\nReturn a dict {'slope': float, 'intercept': float, 'prediction': float} predicting at `target_x`, each rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(output: pd.DataFrame, target_x: float = 8.0):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(output: pd.DataFrame, target_x: float = 8.0):",
+    "canonical_solution": "work = output.copy()\nwork['week'] = pd.to_numeric(work['week'], errors='coerce')\nwork['units'] = pd.to_numeric(work['units'], errors='coerce')\nwork = work.dropna(subset=['week', 'units'])\nX = work[['week']].to_numpy(dtype=float)\ny = work['units'].to_numpy(dtype=float)\nmodel = LinearRegression().fit(X, y)\npred = float(model.predict(np.array([[float(target_x)]]))[0])\nreturn {\n    'slope': round(float(model.coef_[0]), 4),\n    'intercept': round(float(model.intercept_), 4),\n    'prediction': round(pred, 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_exact_linear_fit(self):\n        res = task_func(pd.DataFrame([{'week': 1, 'units': 30}, {'week': 2, 'units': 35}, {'week': 3, 'units': 40}, {'week': 4, 'units': 45}]))\n        self.assertIs(type(res), dict)\n        self.assertAlmostEqual(res['slope'], 5.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 25.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 65.0, places=4)\n\n    def test_nan_drop_and_custom_target(self):\n        res = task_func(pd.DataFrame([{'week': 1, 'units': 30}, {'week': 2, 'units': 35}, {'week': 3, 'units': 40}, {'week': 4, 'units': 'bad'}]), target_x=10.0)\n        self.assertAlmostEqual(res['slope'], 5.0, places=4)\n        self.assertAlmostEqual(res['prediction'], 75.0, places=4)\n"
+  },
+  {
+    "task_id": "PlotV2/4",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter pairs from `(x, y)` to keep only points where both values are finite.\nCreate a scatter plot (`ax.scatter`) of `heights` vs `weights` with title 'Heights vs Weights'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\n_, ax = plt.subplots(figsize=(6, 4))\nax.scatter(xa[mask], ya[mask])\nax.set_title('Heights vs Weights')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_scatter_points(self):\n        ax = task_func([1, 2, 3], [4, 5, 6])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.collections[0].get_offsets()), 3)\n        self.assertEqual(ax.get_title(), 'Heights vs Weights')\n        plt.close(ax.figure)\n\n    def test_nan_pair_filtered(self):\n        ax = task_func([1, np.nan, 3], [4, 5, np.nan])\n        self.assertEqual(len(ax.collections[0].get_offsets()), 1)\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/4",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop non-finite values from `group_a` and `group_b` (experiment #4).\nIf either cleaned group has fewer than 2 values, raise `ValueError`.\nRun Welch's t-test via `scipy.stats.ttest_ind(..., equal_var=False)` and return `(t_stat, p_val)` rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a, group_b):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a, group_b):",
+    "canonical_solution": "a = np.asarray(group_a, dtype=float)\nb = np.asarray(group_b, dtype=float)\na = a[np.isfinite(a)]\nb = b[np.isfinite(b)]\nif a.size < 2 or b.size < 2:\n    raise ValueError('Each group needs at least 2 finite values')\nstat, p = ttest_ind(a, b, equal_var=False)\nreturn (round(float(stat), 4), round(float(p), 4))",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_welch_ttest(self):\n        t, p = task_func([13.0, 15.0, 14.0, float('nan')], [23.0, 25.0, 24.0])\n        self.assertAlmostEqual(t, -12.2474, places=4)\n        self.assertAlmostEqual(p, 0.0003, places=4)\n\n    def test_small_group_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, np.nan], [2.0, 3.0, 4.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/4",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean 1D numeric sequence `temperatures` by replacing non-finite entries with the median of finite values (return empty float array if none are finite).\nClip the array to the `[10, 90]` percentiles computed via `np.percentile`.\nReturn a 1D NumPy float array rounded to 3 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(temperatures):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(temperatures):",
+    "canonical_solution": "arr = np.asarray(temperatures, dtype=float).ravel()\nfinite = arr[np.isfinite(arr)]\nif finite.size == 0:\n    return np.array([], dtype=float)\nmed = float(np.median(finite))\nclean = np.where(np.isfinite(arr), arr, med)\nlo, hi = np.percentile(clean, [10, 90])\nreturn np.round(np.clip(clean, lo, hi), 3)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_percentile_clip_and_nan(self):\n        res = task_func([1.0, 10.0, 12.0, 14.0, 16.0, 103.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [6.4, 10.0, 12.0, 14.0, 16.0, 50.8, 13.0], atol=1e-2)\n\n    def test_all_nan_empty(self):\n        res = task_func([np.nan, np.inf])\n        self.assertEqual(res.size, 0)\n"
+  },
+  {
+    "task_id": "ParseV2/4",
+    "libs": [
+      "pandas",
+      "re",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate rows in `records` having `code` and `duration_ms` columns.\nA valid `code` must match `REQ-YYYYMMDD-WORD` where `WORD` is uppercase `[A-Z]+` and `YYYYMMDD` is a valid calendar date.\nIgnore invalid codes, impossible dates, and rows with non-numeric or `< 25` duration_ms.\nGroup by Python `date` sorted chronologically and return a pandas DataFrame with ['date', 'count', 'avg_ms'] (rounded to 2 decimals).\nYou should write self-contained code starting with:\n```python\nimport re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "rows = []\npat = re.compile(r'^REQ-(\\d{8})-[A-Z]+$')\nfor r in records.itertuples(index=False):\n    m = pat.match(str(r.code).strip())\n    if not m:\n        continue\n    try:\n        d = datetime.strptime(m.group(1), '%Y%m%d').date()\n    except ValueError:\n        continue\n    try:\n        ms = float(r.duration_ms)\n    except (TypeError, ValueError):\n        continue\n    if not (ms == ms) or ms < 25:\n        continue\n    rows.append((d, ms))\nif not rows:\n    return pd.DataFrame(columns=['date', 'count', 'avg_ms'])\ndf = pd.DataFrame(rows, columns=['date', 'duration_ms'])\nout = df.groupby('date', as_index=False, sort=True).agg(\n    count=('duration_ms', 'size'),\n    avg_ms=('duration_ms', 'mean'),\n)\nout['avg_ms'] = out['avg_ms'].round(2)\nreturn out[['date', 'count', 'avg_ms']]",
+    "test": "import unittest\nimport pandas as pd\nfrom datetime import date\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_traps(self):\n        res = task_func(pd.DataFrame([{'code': 'REQ-20260410-API', 'duration_ms': 35}, {'code': 'REQ-20260410-WEB', 'duration_ms': 55}, {'code': 'REQ-20260230-API', 'duration_ms': 999}, {'code': 'REQ-20260412-bad', 'duration_ms': 999}, {'code': 'REQ-20260412-OK', 'duration_ms': 20}]))\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n        self.assertEqual(res['date'].tolist(), [date(2026, 4, 10)])\n        self.assertEqual(res['count'].tolist(), [2])\n        self.assertAlmostEqual(float(res['avg_ms'].iloc[0]), 45.0, places=2)\n\n    def test_empty_returns_schema(self):\n        res = task_func(pd.DataFrame([{'code': 'bad', 'duration_ms': 100}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n"
+  },
+  {
+    "task_id": "MergeV2/5",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `picks` with `bins` on `bin_id`.\n`picks` has `bin_id` and `units`; `bins` has `bin_id`, `zone`, and `handling`.\nIgnore rows where `bin_id` is missing in `picks`, fill missing `handling` and `units` with 0, and fill missing `zone` with 'Unassigned'.\nCompute `charge = units * handling`, aggregate total `charge` by `zone`, round `charge` to 2 decimals, and sort alphabetically by `zone`.\nReturn a pandas DataFrame with exactly ['zone', 'charge'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(picks: pd.DataFrame, bins: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(picks: pd.DataFrame, bins: pd.DataFrame):",
+    "canonical_solution": "work = picks.dropna(subset=['bin_id']).copy()\nwork['units'] = pd.to_numeric(work['units'], errors='coerce').fillna(0.0)\nmerged = work.merge(bins, on='bin_id', how='left')\nmerged['zone'] = merged['zone'].fillna('Unassigned')\nmerged['handling'] = pd.to_numeric(merged['handling'], errors='coerce').fillna(0.0)\nmerged['charge'] = merged['units'] * merged['handling']\nout = merged.groupby('zone', as_index=False, sort=True)['charge'].sum()\nout['charge'] = out['charge'].round(2)\nreturn out[['zone', 'charge']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['zone', 'charge'])\n        self.assertEqual(res['zone'].tolist(), [e['zone'] for e in expected])\n        for a, b in zip(res['charge'], [e['charge'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'bin_id': 'K1', 'units': 4}, {'bin_id': 'K1', 'units': 6}, {'bin_id': 'K2', 'units': 5}], [{'bin_id': 'K1', 'zone': 'Alpha', 'handling': 2.5}, {'bin_id': 'K2', 'zone': 'Beta', 'handling': 3.0}], [{'zone': 'Alpha', 'charge': 25.0}, {'zone': 'Beta', 'charge': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'bin_id': 'K1', 'units': 3}, {'bin_id': 'MISS', 'units': 10}, {'bin_id': None, 'units': 99}], [{'bin_id': 'K1', 'zone': 'Alpha', 'handling': 4.0}], [{'zone': 'Alpha', 'charge': 12.0}, {'zone': 'Unassigned', 'charge': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/5",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `metrics` containing `cluster`, `tier`, and `latency`.\nDrop rows where `latency` is non-numeric or negative.\nUse `pivot_table` with index=`cluster`, columns=`tier`, values=`latency`, aggfunc='mean', and fill_value=0.0.\nReset the index, ensure `cluster` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['cluster'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(metrics: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(metrics: pd.DataFrame):",
+    "canonical_solution": "work = metrics.copy()\nwork['latency'] = pd.to_numeric(work['latency'], errors='coerce').astype(float)\nwork = work.dropna(subset=['cluster', 'tier', 'latency'])\nwork = work[work['latency'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['cluster'])\npiv = pd.pivot_table(\n    work, index='cluster', columns='tier', values='latency',\n    aggfunc='mean', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['cluster'], r_exp['cluster'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'cluster': 'B', 'tier': 'X', 'latency': 10}, {'cluster': 'A', 'tier': 'Y', 'latency': 20}, {'cluster': 'A', 'tier': 'X', 'latency': 30}], ['cluster', 'X', 'Y'], [{'cluster': 'A', 'X': 30.0, 'Y': 20.0}, {'cluster': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'cluster': 'A', 'tier': 'X', 'latency': 12}, {'cluster': 'A', 'tier': 'X', 'latency': -5}, {'cluster': 'B', 'tier': 'Y', 'latency': 'bad'}, {'cluster': 'B', 'tier': 'X', 'latency': 8}], ['cluster', 'X'], [{'cluster': 'A', 'X': 12.0}, {'cluster': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'cluster': 'A', 'tier': 'X', 'latency': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['cluster'])\n"
+  },
+  {
+    "task_id": "RollingV2/5",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `orders` ascending by `week` and clean `units` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `2`-period trailing rolling `sum` (`min_periods=1`) stored in `rolling_sum`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['week', 'units', 'rolling_sum'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(orders: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(orders: pd.DataFrame):",
+    "canonical_solution": "work = orders.sort_values('week').reset_index(drop=True).copy()\nwork['units'] = pd.to_numeric(work['units'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_sum'] = work['units'].rolling(window=2, min_periods=1).sum().round(3)\nreturn work[['week', 'units', 'rolling_sum']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['week', 'units', 'rolling_sum'])\n        self.assertEqual(res['week'].tolist(), [r['week'] for r in exp])\n        for a, b in zip(res['rolling_sum'], [r['rolling_sum'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'week': 3, 'units': 30}, {'week': 1, 'units': 10}, {'week': 2, 'units': 20}, {'week': 4, 'units': 40}], [{'week': 1, 'units': 10.0, 'rolling_sum': 10.0}, {'week': 2, 'units': 20.0, 'rolling_sum': 30.0}, {'week': 3, 'units': 30.0, 'rolling_sum': 50.0}, {'week': 4, 'units': 40.0, 'rolling_sum': 70.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'week': 1, 'units': 'bad'}, {'week': 2, 'units': 12}, {'week': 3, 'units': None}, {'week': 4, 'units': 24}], [{'week': 1, 'units': 0.0, 'rolling_sum': 0.0}, {'week': 2, 'units': 12.0, 'rolling_sum': 12.0}, {'week': 3, 'units': 12.0, 'rolling_sum': 24.0}, {'week': 4, 'units': 24.0, 'rolling_sum': 36.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/5",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Standardize the `age` column in `patients` using `sklearn.preprocessing.StandardScaler`.\nDrop rows where `age` is missing/non-numeric before scaling. If all remaining values are identical (zero variance), set the scaled column `z_age` to 0.0.\nReturn a pandas DataFrame with exactly ['age', 'z_age'] rounded to 4 decimals and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(patients: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(patients: pd.DataFrame):",
+    "canonical_solution": "work = patients.copy()\nwork['age'] = pd.to_numeric(work['age'], errors='coerce')\nwork = work.dropna(subset=['age']).reset_index(drop=True)\nif work.empty:\n    return pd.DataFrame(columns=['age', 'z_age'])\nvals = work[['age']].to_numpy(dtype=float)\nif np.allclose(vals, vals[0]):\n    work['z_age'] = 0.0\nelse:\n    work['z_age'] = StandardScaler().fit_transform(vals).ravel()\nwork['z_age'] = work['z_age'].round(4)\nreturn work[['age', 'z_age']]",
+    "test": "import unittest\nimport pandas as pd\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_standard_scaling(self):\n        df = pd.DataFrame([{'age': 10}, {'age': 20}, {'age': 30}])\n        res = task_func(df)\n        self.assertEqual(list(res.columns), ['age', 'z_age'])\n        np.testing.assert_allclose(res['z_age'], [-1.2247, 0.0, 1.2247], atol=1e-3)\n\n    def test_constant_and_nan_trap(self):\n        df = pd.DataFrame([{'age': 5}, {'age': 'bad'}, {'age': 5}])\n        res = task_func(df)\n        self.assertEqual(len(res), 2)\n        np.testing.assert_allclose(res['z_age'], [0.0, 0.0])\n"
+  },
+  {
+    "task_id": "PlotV2/5",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot 1D numeric `series` on a `matplotlib.axes.Axes` against index `0..N-1`, and also plot a horizontal dashed reference line at the finite mean (`ax.axhline`).\nReplace non-finite values with the finite mean before plotting the series. Set title to 'Users Trend'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(series):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(series):",
+    "canonical_solution": "arr = np.asarray(series, dtype=float)\nmean_val = float(np.mean(arr[np.isfinite(arr)]))\nclean = np.where(np.isfinite(arr), arr, mean_val)\n_, ax = plt.subplots(figsize=(6, 4))\nax.plot(np.arange(clean.size), clean)\nax.axhline(mean_val, linestyle='--')\nax.set_title('Users Trend')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_line_and_mean_ref(self):\n        ax = task_func([10, 20, 30])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.lines), 2)\n        np.testing.assert_allclose(ax.lines[0].get_ydata(), [10, 20, 30])\n        self.assertEqual(ax.get_title(), 'Users Trend')\n        plt.close(ax.figure)\n\n    def test_nan_filled_with_mean(self):\n        ax = task_func([10, np.nan, 30])\n        np.testing.assert_allclose(ax.lines[0].get_ydata(), [10, 20, 30])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/5",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove NaN/non-finite values from 1D numeric `readings` (#5 sensor batch).\nIf fewer than 2 values remain or all finite values are identical (std == 0), return a 1D NumPy float array of zeros matching the cleaned length.\nOtherwise compute `scipy.stats.zscore` and return a 1D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):",
+    "canonical_solution": "arr = np.asarray(readings, dtype=float)\narr = arr[np.isfinite(arr)]\nif arr.size < 2 or np.allclose(arr, arr[0]):\n    return np.zeros(arr.size, dtype=float)\nreturn np.round(zscore(arr), 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_zscore_with_nan(self):\n        res = task_func([14.0, 24.0, 34.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [-1.2247, 0.0, 1.2247], atol=1e-4)\n\n    def test_constant_zero_std(self):\n        res = task_func([5.0, 5.0, np.nan, 5.0])\n        np.testing.assert_allclose(res, [0.0, 0.0, 0.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/5",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D numeric array `matrix` (batch #5), convert it to `float` and replace any NaN with 0.0.\nL2-normalize each row (`row / norm(row)`). Leave rows with zero L2 norm as all zeros (do not produce NaNs).\nReturn the normalized 2D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(matrix):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(matrix):",
+    "canonical_solution": "arr = np.nan_to_num(np.asarray(matrix, dtype=float), nan=0.0)\nif arr.ndim != 2:\n    raise ValueError('Expected 2D matrix')\nnorms = np.linalg.norm(arr, axis=1, keepdims=True)\nsafe = np.where(norms == 0.0, 1.0, norms)\nout = np.where(norms == 0.0, 0.0, arr / safe)\nreturn np.round(out, 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_row_l2_and_zero_guard(self):\n        res = task_func([[3.0, 4.0], [0.0, 0.0], [float('nan'), 9.0]])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [[0.6, 0.8], [0.0, 0.0], [0.0, 1.0]], atol=1e-4)\n\n    def test_bad_ndim_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, 2.0, 3.0])\n"
+  },
+  {
+    "task_id": "ParseV2/5",
+    "libs": [
+      "pandas",
+      "re",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate rows in `records` having `code` and `duration_ms` columns.\nA valid `code` must match `JOB-YYYYMMDD-WORD` where `WORD` is uppercase `[A-Z]+` and `YYYYMMDD` is a valid calendar date.\nIgnore invalid codes, impossible dates, and rows with non-numeric or `< 30` duration_ms.\nGroup by Python `date` sorted chronologically and return a pandas DataFrame with ['date', 'count', 'avg_ms'] (rounded to 2 decimals).\nYou should write self-contained code starting with:\n```python\nimport re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):\n```",
+    "code_prompt": "import re\nimport pandas as pd\nfrom datetime import datetime\n\ndef task_func(records: pd.DataFrame):",
+    "canonical_solution": "rows = []\npat = re.compile(r'^JOB-(\\d{8})-[A-Z]+$')\nfor r in records.itertuples(index=False):\n    m = pat.match(str(r.code).strip())\n    if not m:\n        continue\n    try:\n        d = datetime.strptime(m.group(1), '%Y%m%d').date()\n    except ValueError:\n        continue\n    try:\n        ms = float(r.duration_ms)\n    except (TypeError, ValueError):\n        continue\n    if not (ms == ms) or ms < 30:\n        continue\n    rows.append((d, ms))\nif not rows:\n    return pd.DataFrame(columns=['date', 'count', 'avg_ms'])\ndf = pd.DataFrame(rows, columns=['date', 'duration_ms'])\nout = df.groupby('date', as_index=False, sort=True).agg(\n    count=('duration_ms', 'size'),\n    avg_ms=('duration_ms', 'mean'),\n)\nout['avg_ms'] = out['avg_ms'].round(2)\nreturn out[['date', 'count', 'avg_ms']]",
+    "test": "import unittest\nimport pandas as pd\nfrom datetime import date\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_traps(self):\n        res = task_func(pd.DataFrame([{'code': 'JOB-20260410-API', 'duration_ms': 40}, {'code': 'JOB-20260410-WEB', 'duration_ms': 60}, {'code': 'JOB-20260230-API', 'duration_ms': 999}, {'code': 'JOB-20260412-bad', 'duration_ms': 999}, {'code': 'JOB-20260412-OK', 'duration_ms': 25}]))\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n        self.assertEqual(res['date'].tolist(), [date(2026, 4, 10)])\n        self.assertEqual(res['count'].tolist(), [2])\n        self.assertAlmostEqual(float(res['avg_ms'].iloc[0]), 50.0, places=2)\n\n    def test_empty_returns_schema(self):\n        res = task_func(pd.DataFrame([{'code': 'bad', 'duration_ms': 100}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['date', 'count', 'avg_ms'])\n"
+  },
+  {
+    "task_id": "MergeV2/6",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `calls` with `agents` on `agent_id`.\n`calls` has `agent_id` and `minutes`; `agents` has `agent_id`, `team`, and `rate`.\nIgnore rows where `agent_id` is missing in `calls`, fill missing `rate` and `minutes` with 0, and fill missing `team` with 'Unassigned'.\nCompute `payout = minutes * rate`, aggregate total `payout` by `team`, round `payout` to 1 decimals, and sort alphabetically by `team`.\nReturn a pandas DataFrame with exactly ['team', 'payout'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(calls: pd.DataFrame, agents: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(calls: pd.DataFrame, agents: pd.DataFrame):",
+    "canonical_solution": "work = calls.dropna(subset=['agent_id']).copy()\nwork['minutes'] = pd.to_numeric(work['minutes'], errors='coerce').fillna(0.0)\nmerged = work.merge(agents, on='agent_id', how='left')\nmerged['team'] = merged['team'].fillna('Unassigned')\nmerged['rate'] = pd.to_numeric(merged['rate'], errors='coerce').fillna(0.0)\nmerged['payout'] = merged['minutes'] * merged['rate']\nout = merged.groupby('team', as_index=False, sort=True)['payout'].sum()\nout['payout'] = out['payout'].round(1)\nreturn out[['team', 'payout']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['team', 'payout'])\n        self.assertEqual(res['team'].tolist(), [e['team'] for e in expected])\n        for a, b in zip(res['payout'], [e['payout'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'agent_id': 'K1', 'minutes': 4}, {'agent_id': 'K1', 'minutes': 6}, {'agent_id': 'K2', 'minutes': 5}], [{'agent_id': 'K1', 'team': 'Alpha', 'rate': 2.5}, {'agent_id': 'K2', 'team': 'Beta', 'rate': 3.0}], [{'team': 'Alpha', 'payout': 25.0}, {'team': 'Beta', 'payout': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'agent_id': 'K1', 'minutes': 3}, {'agent_id': 'MISS', 'minutes': 10}, {'agent_id': None, 'minutes': 99}], [{'agent_id': 'K1', 'team': 'Alpha', 'rate': 4.0}], [{'team': 'Alpha', 'payout': 12.0}, {'team': 'Unassigned', 'payout': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/6",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `expenses` containing `dept`, `month`, and `amount`.\nDrop rows where `amount` is non-numeric or negative.\nUse `pivot_table` with index=`dept`, columns=`month`, values=`amount`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `dept` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['dept'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(expenses: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(expenses: pd.DataFrame):",
+    "canonical_solution": "work = expenses.copy()\nwork['amount'] = pd.to_numeric(work['amount'], errors='coerce').astype(float)\nwork = work.dropna(subset=['dept', 'month', 'amount'])\nwork = work[work['amount'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['dept'])\npiv = pd.pivot_table(\n    work, index='dept', columns='month', values='amount',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['dept'], r_exp['dept'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'dept': 'B', 'month': 'X', 'amount': 10}, {'dept': 'A', 'month': 'Y', 'amount': 20}, {'dept': 'A', 'month': 'X', 'amount': 30}], ['dept', 'X', 'Y'], [{'dept': 'A', 'X': 30.0, 'Y': 20.0}, {'dept': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'dept': 'A', 'month': 'X', 'amount': 12}, {'dept': 'A', 'month': 'X', 'amount': -5}, {'dept': 'B', 'month': 'Y', 'amount': 'bad'}, {'dept': 'B', 'month': 'X', 'amount': 8}], ['dept', 'X'], [{'dept': 'A', 'X': 12.0}, {'dept': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'dept': 'A', 'month': 'X', 'amount': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['dept'])\n"
+  },
+  {
+    "task_id": "RollingV2/6",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `sensor` ascending by `tick` and clean `voltage` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `3`-period trailing rolling `min` (`min_periods=1`) stored in `rolling_min`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['tick', 'voltage', 'rolling_min'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(sensor: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(sensor: pd.DataFrame):",
+    "canonical_solution": "work = sensor.sort_values('tick').reset_index(drop=True).copy()\nwork['voltage'] = pd.to_numeric(work['voltage'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_min'] = work['voltage'].rolling(window=3, min_periods=1).min().round(3)\nreturn work[['tick', 'voltage', 'rolling_min']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['tick', 'voltage', 'rolling_min'])\n        self.assertEqual(res['tick'].tolist(), [r['tick'] for r in exp])\n        for a, b in zip(res['rolling_min'], [r['rolling_min'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'tick': 3, 'voltage': 30}, {'tick': 1, 'voltage': 10}, {'tick': 2, 'voltage': 20}, {'tick': 4, 'voltage': 40}], [{'tick': 1, 'voltage': 10.0, 'rolling_min': 10.0}, {'tick': 2, 'voltage': 20.0, 'rolling_min': 10.0}, {'tick': 3, 'voltage': 30.0, 'rolling_min': 10.0}, {'tick': 4, 'voltage': 40.0, 'rolling_min': 20.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'tick': 1, 'voltage': 'bad'}, {'tick': 2, 'voltage': 12}, {'tick': 3, 'voltage': None}, {'tick': 4, 'voltage': 24}], [{'tick': 1, 'voltage': 0.0, 'rolling_min': 0.0}, {'tick': 2, 'voltage': 12.0, 'rolling_min': 0.0}, {'tick': 3, 'voltage': 12.0, 'rolling_min': 0.0}, {'tick': 4, 'voltage': 24.0, 'rolling_min': 12.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/6",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Standardize the `amount` column in `orders` using `sklearn.preprocessing.StandardScaler`.\nDrop rows where `amount` is missing/non-numeric before scaling. If all remaining values are identical (zero variance), set the scaled column `z_amount` to 0.0.\nReturn a pandas DataFrame with exactly ['amount', 'z_amount'] rounded to 4 decimals and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(orders: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(orders: pd.DataFrame):",
+    "canonical_solution": "work = orders.copy()\nwork['amount'] = pd.to_numeric(work['amount'], errors='coerce')\nwork = work.dropna(subset=['amount']).reset_index(drop=True)\nif work.empty:\n    return pd.DataFrame(columns=['amount', 'z_amount'])\nvals = work[['amount']].to_numpy(dtype=float)\nif np.allclose(vals, vals[0]):\n    work['z_amount'] = 0.0\nelse:\n    work['z_amount'] = StandardScaler().fit_transform(vals).ravel()\nwork['z_amount'] = work['z_amount'].round(4)\nreturn work[['amount', 'z_amount']]",
+    "test": "import unittest\nimport pandas as pd\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_standard_scaling(self):\n        df = pd.DataFrame([{'amount': 10}, {'amount': 20}, {'amount': 30}])\n        res = task_func(df)\n        self.assertEqual(list(res.columns), ['amount', 'z_amount'])\n        np.testing.assert_allclose(res['z_amount'], [-1.2247, 0.0, 1.2247], atol=1e-3)\n\n    def test_constant_and_nan_trap(self):\n        df = pd.DataFrame([{'amount': 5}, {'amount': 'bad'}, {'amount': 5}])\n        res = task_func(df)\n        self.assertEqual(len(res), 2)\n        np.testing.assert_allclose(res['z_amount'], [0.0, 0.0])\n"
+  },
+  {
+    "task_id": "PlotV2/6",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a `bar` chart of `routes` (`labels`) vs `delays` (`values`) using `matplotlib`.\nExclude any pair where `values` is NaN or negative, and plot the remaining pairs in their original order.\nSet y-axis lower limit to 0, set the title to 'Routes Summary', and return ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):",
+    "canonical_solution": "clean_labels, clean_vals = [], []\nfor lbl, val in zip(labels, values):\n    try:\n        v = float(val)\n    except (TypeError, ValueError):\n        continue\n    if np.isfinite(v) and v >= 0:\n        clean_labels.append(str(lbl))\n        clean_vals.append(v)\n_, ax = plt.subplots(figsize=(6, 4))\nax.bar(clean_labels, clean_vals)\nax.set_ylim(0, max(clean_vals) * 1.1 if clean_vals else 1)\nax.set_title('Routes Summary')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_normal_bars(self):\n        ax = task_func(['A', 'B', 'C'], [10, 25, 15])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 3)\n        np.testing.assert_allclose([p.get_height() for p in ax.patches], [10, 25, 15])\n        self.assertEqual(ax.get_title(), 'Routes Summary')\n        self.assertEqual(ax.get_ylim()[0], 0.0)\n        plt.close(ax.figure)\n\n    def test_negative_and_nan_filtered(self):\n        ax = task_func(['A', 'B', 'C', 'D'], [5, np.nan, -2, 12])\n        self.assertEqual(len(ax.patches), 2)\n        np.testing.assert_allclose([p.get_height() for p in ax.patches], [5, 12])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/6",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop any index where either `x` or `y` is non-finite (dataset #6).\nIf fewer than 2 valid pairs remain or either vector has zero variance, return `(0.0, 1.0)`.\nOtherwise return `(r, p_value)` from `scipy.stats.pearsonr`, both as Python floats rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\nxa, ya = xa[mask], ya[mask]\nif xa.size < 2 or np.allclose(xa, xa[0]) or np.allclose(ya, ya[0]):\n    return (0.0, 1.0)\nr, p = pearsonr(xa, ya)\nreturn (round(float(r), 4), round(float(p), 4))",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_corr_with_nan(self):\n        r, p = task_func([1.0, 2.0, 3.0, 4.0, float('nan')], [7.0, 9.0, 11.0, 13.0, 99.0])\n        self.assertAlmostEqual(r, 1.0, places=4)\n        self.assertAlmostEqual(p, 0.0, places=4)\n\n    def test_constant_guard(self):\n        self.assertEqual(task_func([5, 5, 5], [1, 2, 3]), (0.0, 1.0))\n"
+  },
+  {
+    "task_id": "NumpyV2/6",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D array `docs` (N x D) and 1D `query` (D,), compute cosine similarity between `query` and each row of `docs` (case #6).\nTreat any zero-norm doc row (or zero-norm query) as having similarity 0.0.\nReturn a Python `list[int]` of the top `min(k, N)` row indices sorted by descending similarity (break ties by smaller row index).\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(docs, query, k=2):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(docs, query, k=2):",
+    "canonical_solution": "d = np.asarray(docs, dtype=float)\nq = np.asarray(query, dtype=float)\nif d.shape[0] == 0 or k <= 0:\n    return []\nq_norm = float(np.linalg.norm(q))\nd_norms = np.linalg.norm(d, axis=1)\nsims = np.zeros(d.shape[0], dtype=float)\nif q_norm > 0:\n    nz = d_norms > 0\n    sims[nz] = (d[nz] @ q) / (d_norms[nz] * q_norm)\norder = sorted(range(d.shape[0]), key=lambda i: (-round(float(sims[i]), 12), i))\nreturn order[:min(k, d.shape[0])]",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_topk_cosine(self):\n        res = task_func([[1.0, 0.0], [0.0, 0.0], [0.8, 0.6], [1.0, 0.0]], [1.0, 0.6000000000000001], k=3)\n        self.assertEqual(res, [2, 0, 3])\n\n    def test_zero_query_tie_break(self):\n        self.assertEqual(task_func([[1, 0], [0, 1], [1, 1]], [0, 0], k=2), [0, 1])\n"
+  },
+  {
+    "task_id": "ParseV2/6",
+    "libs": [
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JSON string `payload` containing a list of event objects with `id`, `account`, `status`, and `amount`.\nIf `payload` is invalid JSON or not a list, return `{}`.\nDeduplicate valid entries by `id` keeping the highest `amount`, keep only `status == 'paid'` and `amount >= 10`, and sum `amount` per `account`.\nReturn a dict mapping `account` to rounded total (`2` decimals), sorted by `account`.\nYou should write self-contained code starting with:\n```python\nimport json\n\ndef task_func(payload: str):\n```",
+    "code_prompt": "import json\n\ndef task_func(payload: str):",
+    "canonical_solution": "try:\n    data = json.loads(payload)\nexcept (TypeError, ValueError):\n    return {}\nif not isinstance(data, list):\n    return {}\nbest = {}\nfor row in data:\n    if not isinstance(row, dict):\n        continue\n    eid = row.get('id')\n    acc = row.get('account')\n    st = row.get('status')\n    amt = row.get('amount')\n    if not isinstance(eid, str) or not isinstance(acc, str) or st != 'paid':\n        continue\n    if isinstance(amt, bool) or not isinstance(amt, (int, float)) or amt < 10:\n        continue\n    if eid not in best or amt > best[eid][1]:\n        best[eid] = (acc, float(amt))\ntotals = {}\nfor acc, amt in best.values():\n    totals[acc] = totals.get(acc, 0.0) + amt\nreturn {k: round(v, 2) for k, v in sorted(totals.items())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_and_filter(self):\n        self.assertEqual(task_func('[{\"id\": \"1\", \"account\": \"B\", \"status\": \"paid\", \"amount\": 15.5}, {\"id\": \"1\", \"account\": \"B\", \"status\": \"paid\", \"amount\": 25.25}, {\"id\": \"2\", \"account\": \"A\", \"status\": \"paid\", \"amount\": 10}, {\"id\": \"3\", \"account\": \"A\", \"status\": \"failed\", \"amount\": 999}, {\"id\": \"4\", \"account\": \"A\", \"status\": \"paid\", \"amount\": 9}]'), {'A': 10.0, 'B': 25.25})\n\n    def test_malformed_json(self):\n        self.assertEqual(task_func(\"{broken\"), {})\n        self.assertEqual(task_func('{\"not\": \"list\"}'), {})\n"
+  },
+  {
+    "task_id": "MergeV2/7",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `tickets` with `slas` on `tier_id`.\n`tickets` has `tier_id` and `count`; `slas` has `tier_id`, `queue`, and `penalty`.\nIgnore rows where `tier_id` is missing in `tickets`, fill missing `penalty` and `count` with 0, and fill missing `queue` with 'Unassigned'.\nCompute `fine = count * penalty`, aggregate total `fine` by `queue`, round `fine` to 2 decimals, and sort alphabetically by `queue`.\nReturn a pandas DataFrame with exactly ['queue', 'fine'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(tickets: pd.DataFrame, slas: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(tickets: pd.DataFrame, slas: pd.DataFrame):",
+    "canonical_solution": "work = tickets.dropna(subset=['tier_id']).copy()\nwork['count'] = pd.to_numeric(work['count'], errors='coerce').fillna(0.0)\nmerged = work.merge(slas, on='tier_id', how='left')\nmerged['queue'] = merged['queue'].fillna('Unassigned')\nmerged['penalty'] = pd.to_numeric(merged['penalty'], errors='coerce').fillna(0.0)\nmerged['fine'] = merged['count'] * merged['penalty']\nout = merged.groupby('queue', as_index=False, sort=True)['fine'].sum()\nout['fine'] = out['fine'].round(2)\nreturn out[['queue', 'fine']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['queue', 'fine'])\n        self.assertEqual(res['queue'].tolist(), [e['queue'] for e in expected])\n        for a, b in zip(res['fine'], [e['fine'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'tier_id': 'K1', 'count': 4}, {'tier_id': 'K1', 'count': 6}, {'tier_id': 'K2', 'count': 5}], [{'tier_id': 'K1', 'queue': 'Alpha', 'penalty': 2.5}, {'tier_id': 'K2', 'queue': 'Beta', 'penalty': 3.0}], [{'queue': 'Alpha', 'fine': 25.0}, {'queue': 'Beta', 'fine': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'tier_id': 'K1', 'count': 3}, {'tier_id': 'MISS', 'count': 10}, {'tier_id': None, 'count': 99}], [{'tier_id': 'K1', 'queue': 'Alpha', 'penalty': 4.0}], [{'queue': 'Alpha', 'fine': 12.0}, {'queue': 'Unassigned', 'fine': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/7",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `yields` containing `plant`, `shift`, and `output`.\nDrop rows where `output` is non-numeric or negative.\nUse `pivot_table` with index=`plant`, columns=`shift`, values=`output`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `plant` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['plant'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(yields: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(yields: pd.DataFrame):",
+    "canonical_solution": "work = yields.copy()\nwork['output'] = pd.to_numeric(work['output'], errors='coerce').astype(float)\nwork = work.dropna(subset=['plant', 'shift', 'output'])\nwork = work[work['output'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['plant'])\npiv = pd.pivot_table(\n    work, index='plant', columns='shift', values='output',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['plant'], r_exp['plant'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'plant': 'B', 'shift': 'X', 'output': 10}, {'plant': 'A', 'shift': 'Y', 'output': 20}, {'plant': 'A', 'shift': 'X', 'output': 30}], ['plant', 'X', 'Y'], [{'plant': 'A', 'X': 30.0, 'Y': 20.0}, {'plant': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'plant': 'A', 'shift': 'X', 'output': 12}, {'plant': 'A', 'shift': 'X', 'output': -5}, {'plant': 'B', 'shift': 'Y', 'output': 'bad'}, {'plant': 'B', 'shift': 'X', 'output': 8}], ['plant', 'X'], [{'plant': 'A', 'X': 12.0}, {'plant': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'plant': 'A', 'shift': 'X', 'output': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['plant'])\n"
+  },
+  {
+    "task_id": "RollingV2/7",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `traffic` ascending by `minute` and clean `requests` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `3`-period trailing rolling `mean` (`min_periods=1`) stored in `rolling_mean`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['minute', 'requests', 'rolling_mean'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(traffic: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(traffic: pd.DataFrame):",
+    "canonical_solution": "work = traffic.sort_values('minute').reset_index(drop=True).copy()\nwork['requests'] = pd.to_numeric(work['requests'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_mean'] = work['requests'].rolling(window=3, min_periods=1).mean().round(3)\nreturn work[['minute', 'requests', 'rolling_mean']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['minute', 'requests', 'rolling_mean'])\n        self.assertEqual(res['minute'].tolist(), [r['minute'] for r in exp])\n        for a, b in zip(res['rolling_mean'], [r['rolling_mean'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'minute': 3, 'requests': 30}, {'minute': 1, 'requests': 10}, {'minute': 2, 'requests': 20}, {'minute': 4, 'requests': 40}], [{'minute': 1, 'requests': 10.0, 'rolling_mean': 10.0}, {'minute': 2, 'requests': 20.0, 'rolling_mean': 15.0}, {'minute': 3, 'requests': 30.0, 'rolling_mean': 20.0}, {'minute': 4, 'requests': 40.0, 'rolling_mean': 30.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'minute': 1, 'requests': 'bad'}, {'minute': 2, 'requests': 12}, {'minute': 3, 'requests': None}, {'minute': 4, 'requests': 24}], [{'minute': 1, 'requests': 0.0, 'rolling_mean': 0.0}, {'minute': 2, 'requests': 12.0, 'rolling_mean': 6.0}, {'minute': 3, 'requests': 12.0, 'rolling_mean': 8.0}, {'minute': 4, 'requests': 24.0, 'rolling_mean': 16.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/7",
+    "libs": [
+      "pandas",
+      "numpy",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Standardize the `voltage` column in `sensors` using `sklearn.preprocessing.StandardScaler`.\nDrop rows where `voltage` is missing/non-numeric before scaling. If all remaining values are identical (zero variance), set the scaled column `z_voltage` to 0.0.\nReturn a pandas DataFrame with exactly ['voltage', 'z_voltage'] rounded to 4 decimals and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(sensors: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(sensors: pd.DataFrame):",
+    "canonical_solution": "work = sensors.copy()\nwork['voltage'] = pd.to_numeric(work['voltage'], errors='coerce')\nwork = work.dropna(subset=['voltage']).reset_index(drop=True)\nif work.empty:\n    return pd.DataFrame(columns=['voltage', 'z_voltage'])\nvals = work[['voltage']].to_numpy(dtype=float)\nif np.allclose(vals, vals[0]):\n    work['z_voltage'] = 0.0\nelse:\n    work['z_voltage'] = StandardScaler().fit_transform(vals).ravel()\nwork['z_voltage'] = work['z_voltage'].round(4)\nreturn work[['voltage', 'z_voltage']]",
+    "test": "import unittest\nimport pandas as pd\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_standard_scaling(self):\n        df = pd.DataFrame([{'voltage': 10}, {'voltage': 20}, {'voltage': 30}])\n        res = task_func(df)\n        self.assertEqual(list(res.columns), ['voltage', 'z_voltage'])\n        np.testing.assert_allclose(res['z_voltage'], [-1.2247, 0.0, 1.2247], atol=1e-3)\n\n    def test_constant_and_nan_trap(self):\n        df = pd.DataFrame([{'voltage': 5}, {'voltage': 'bad'}, {'voltage': 5}])\n        res = task_func(df)\n        self.assertEqual(len(res), 2)\n        np.testing.assert_allclose(res['z_voltage'], [0.0, 0.0])\n"
+  },
+  {
+    "task_id": "PlotV2/7",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a `barh` chart of `servers` (`labels`) vs `cpu` (`values`) using `matplotlib`.\nExclude any pair where `values` is NaN or negative, and plot the remaining pairs in their original order.\nSet x-axis lower limit to 0, set the title to 'Servers Summary', and return ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(labels, values):",
+    "canonical_solution": "clean_labels, clean_vals = [], []\nfor lbl, val in zip(labels, values):\n    try:\n        v = float(val)\n    except (TypeError, ValueError):\n        continue\n    if np.isfinite(v) and v >= 0:\n        clean_labels.append(str(lbl))\n        clean_vals.append(v)\n_, ax = plt.subplots(figsize=(6, 4))\nax.barh(clean_labels, clean_vals)\nax.set_xlim(0, max(clean_vals) * 1.1 if clean_vals else 1)\nax.set_title('Servers Summary')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_normal_bars(self):\n        ax = task_func(['A', 'B', 'C'], [10, 25, 15])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 3)\n        np.testing.assert_allclose([p.get_width() for p in ax.patches], [10, 25, 15])\n        self.assertEqual(ax.get_title(), 'Servers Summary')\n        self.assertEqual(ax.get_xlim()[0], 0.0)\n        plt.close(ax.figure)\n\n    def test_negative_and_nan_filtered(self):\n        ax = task_func(['A', 'B', 'C', 'D'], [5, np.nan, -2, 12])\n        self.assertEqual(len(ax.patches), 2)\n        np.testing.assert_allclose([p.get_width() for p in ax.patches], [5, 12])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/7",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove non-finite pairs from `(x, y)` (calibration #7) and run `scipy.stats.linregress`.\nIf fewer than 2 valid pairs remain or all `x` values are identical, raise `ValueError`.\nReturn a dict {'slope': float, 'intercept': float, 'r_value': float} rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import linregress\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import linregress\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\nxa, ya = xa[mask], ya[mask]\nif xa.size < 2 or np.allclose(xa, xa[0]):\n    raise ValueError('Insufficient variation for linear regression')\nres = linregress(xa, ya)\nreturn {\n    'slope': round(float(res.slope), 4),\n    'intercept': round(float(res.intercept), 4),\n    'r_value': round(float(res.rvalue), 4),\n}",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_linregress(self):\n        res = task_func([0.0, 1.0, 2.0, 3.0, float('nan')], [1.0, 4.0, 7.0, 10.0, 100.0])\n        self.assertAlmostEqual(res['slope'], 3.0, places=4)\n        self.assertAlmostEqual(res['intercept'], 1.0, places=4)\n        self.assertAlmostEqual(res['r_value'], 1.0, places=4)\n\n    def test_degenerate_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([2.0, 2.0, np.nan], [1.0, 2.0, 3.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/7",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean 1D numeric sequence `prices` by replacing non-finite entries with the median of finite values (return empty float array if none are finite).\nClip the array to the `[15, 85]` percentiles computed via `np.percentile`.\nReturn a 1D NumPy float array rounded to 3 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(prices):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(prices):",
+    "canonical_solution": "arr = np.asarray(prices, dtype=float).ravel()\nfinite = arr[np.isfinite(arr)]\nif finite.size == 0:\n    return np.array([], dtype=float)\nmed = float(np.median(finite))\nclean = np.where(np.isfinite(arr), arr, med)\nlo, hi = np.percentile(clean, [15, 85])\nreturn np.round(np.clip(clean, lo, hi), 3)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_percentile_clip_and_nan(self):\n        res = task_func([1.0, 10.0, 12.0, 14.0, 16.0, 106.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [9.1, 10.0, 12.0, 14.0, 16.0, 25.0, 13.0], atol=1e-2)\n\n    def test_all_nan_empty(self):\n        res = task_func([np.nan, np.inf])\n        self.assertEqual(res.size, 0)\n"
+  },
+  {
+    "task_id": "ParseV2/7",
+    "libs": [
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JSON string `payload` containing a list of event objects with `id`, `account`, `status`, and `amount`.\nIf `payload` is invalid JSON or not a list, return `{}`.\nDeduplicate valid entries by `id` keeping the highest `amount`, keep only `status == 'settled'` and `amount >= 20`, and sum `amount` per `account`.\nReturn a dict mapping `account` to rounded total (`2` decimals), sorted by `account`.\nYou should write self-contained code starting with:\n```python\nimport json\n\ndef task_func(payload: str):\n```",
+    "code_prompt": "import json\n\ndef task_func(payload: str):",
+    "canonical_solution": "try:\n    data = json.loads(payload)\nexcept (TypeError, ValueError):\n    return {}\nif not isinstance(data, list):\n    return {}\nbest = {}\nfor row in data:\n    if not isinstance(row, dict):\n        continue\n    eid = row.get('id')\n    acc = row.get('account')\n    st = row.get('status')\n    amt = row.get('amount')\n    if not isinstance(eid, str) or not isinstance(acc, str) or st != 'settled':\n        continue\n    if isinstance(amt, bool) or not isinstance(amt, (int, float)) or amt < 20:\n        continue\n    if eid not in best or amt > best[eid][1]:\n        best[eid] = (acc, float(amt))\ntotals = {}\nfor acc, amt in best.values():\n    totals[acc] = totals.get(acc, 0.0) + amt\nreturn {k: round(v, 2) for k, v in sorted(totals.items())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_and_filter(self):\n        self.assertEqual(task_func('[{\"id\": \"1\", \"account\": \"B\", \"status\": \"settled\", \"amount\": 25.5}, {\"id\": \"1\", \"account\": \"B\", \"status\": \"settled\", \"amount\": 35.25}, {\"id\": \"2\", \"account\": \"A\", \"status\": \"settled\", \"amount\": 20}, {\"id\": \"3\", \"account\": \"A\", \"status\": \"failed\", \"amount\": 999}, {\"id\": \"4\", \"account\": \"A\", \"status\": \"settled\", \"amount\": 19}]'), {'A': 20.0, 'B': 35.25})\n\n    def test_malformed_json(self):\n        self.assertEqual(task_func(\"{broken\"), {})\n        self.assertEqual(task_func('{\"not\": \"list\"}'), {})\n"
+  },
+  {
+    "task_id": "MergeV2/8",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `loads` with `trucks` on `truck_id`.\n`loads` has `truck_id` and `miles`; `trucks` has `truck_id`, `depot`, and `fuel_rate`.\nIgnore rows where `truck_id` is missing in `loads`, fill missing `fuel_rate` and `miles` with 0, and fill missing `depot` with 'Unassigned'.\nCompute `fuel_cost = miles * fuel_rate`, aggregate total `fuel_cost` by `depot`, round `fuel_cost` to 1 decimals, and sort alphabetically by `depot`.\nReturn a pandas DataFrame with exactly ['depot', 'fuel_cost'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(loads: pd.DataFrame, trucks: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(loads: pd.DataFrame, trucks: pd.DataFrame):",
+    "canonical_solution": "work = loads.dropna(subset=['truck_id']).copy()\nwork['miles'] = pd.to_numeric(work['miles'], errors='coerce').fillna(0.0)\nmerged = work.merge(trucks, on='truck_id', how='left')\nmerged['depot'] = merged['depot'].fillna('Unassigned')\nmerged['fuel_rate'] = pd.to_numeric(merged['fuel_rate'], errors='coerce').fillna(0.0)\nmerged['fuel_cost'] = merged['miles'] * merged['fuel_rate']\nout = merged.groupby('depot', as_index=False, sort=True)['fuel_cost'].sum()\nout['fuel_cost'] = out['fuel_cost'].round(1)\nreturn out[['depot', 'fuel_cost']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['depot', 'fuel_cost'])\n        self.assertEqual(res['depot'].tolist(), [e['depot'] for e in expected])\n        for a, b in zip(res['fuel_cost'], [e['fuel_cost'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'truck_id': 'K1', 'miles': 4}, {'truck_id': 'K1', 'miles': 6}, {'truck_id': 'K2', 'miles': 5}], [{'truck_id': 'K1', 'depot': 'Alpha', 'fuel_rate': 2.5}, {'truck_id': 'K2', 'depot': 'Beta', 'fuel_rate': 3.0}], [{'depot': 'Alpha', 'fuel_cost': 25.0}, {'depot': 'Beta', 'fuel_cost': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'truck_id': 'K1', 'miles': 3}, {'truck_id': 'MISS', 'miles': 10}, {'truck_id': None, 'miles': 99}], [{'truck_id': 'K1', 'depot': 'Alpha', 'fuel_rate': 4.0}], [{'depot': 'Alpha', 'fuel_cost': 12.0}, {'depot': 'Unassigned', 'fuel_cost': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/8",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `polls` containing `district`, `party`, and `votes`.\nDrop rows where `votes` is non-numeric or negative.\nUse `pivot_table` with index=`district`, columns=`party`, values=`votes`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `district` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['district'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(polls: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(polls: pd.DataFrame):",
+    "canonical_solution": "work = polls.copy()\nwork['votes'] = pd.to_numeric(work['votes'], errors='coerce').astype(float)\nwork = work.dropna(subset=['district', 'party', 'votes'])\nwork = work[work['votes'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['district'])\npiv = pd.pivot_table(\n    work, index='district', columns='party', values='votes',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['district'], r_exp['district'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'district': 'B', 'party': 'X', 'votes': 10}, {'district': 'A', 'party': 'Y', 'votes': 20}, {'district': 'A', 'party': 'X', 'votes': 30}], ['district', 'X', 'Y'], [{'district': 'A', 'X': 30.0, 'Y': 20.0}, {'district': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'district': 'A', 'party': 'X', 'votes': 12}, {'district': 'A', 'party': 'X', 'votes': -5}, {'district': 'B', 'party': 'Y', 'votes': 'bad'}, {'district': 'B', 'party': 'X', 'votes': 8}], ['district', 'X'], [{'district': 'A', 'X': 12.0}, {'district': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'district': 'A', 'party': 'X', 'votes': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['district'])\n"
+  },
+  {
+    "task_id": "RollingV2/8",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `power` ascending by `slot` and clean `watts` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `2`-period trailing rolling `max` (`min_periods=1`) stored in `rolling_max`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['slot', 'watts', 'rolling_max'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(power: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(power: pd.DataFrame):",
+    "canonical_solution": "work = power.sort_values('slot').reset_index(drop=True).copy()\nwork['watts'] = pd.to_numeric(work['watts'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_max'] = work['watts'].rolling(window=2, min_periods=1).max().round(3)\nreturn work[['slot', 'watts', 'rolling_max']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['slot', 'watts', 'rolling_max'])\n        self.assertEqual(res['slot'].tolist(), [r['slot'] for r in exp])\n        for a, b in zip(res['rolling_max'], [r['rolling_max'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'slot': 3, 'watts': 30}, {'slot': 1, 'watts': 10}, {'slot': 2, 'watts': 20}, {'slot': 4, 'watts': 40}], [{'slot': 1, 'watts': 10.0, 'rolling_max': 10.0}, {'slot': 2, 'watts': 20.0, 'rolling_max': 20.0}, {'slot': 3, 'watts': 30.0, 'rolling_max': 30.0}, {'slot': 4, 'watts': 40.0, 'rolling_max': 40.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'slot': 1, 'watts': 'bad'}, {'slot': 2, 'watts': 12}, {'slot': 3, 'watts': None}, {'slot': 4, 'watts': 24}], [{'slot': 1, 'watts': 0.0, 'rolling_max': 0.0}, {'slot': 2, 'watts': 12.0, 'rolling_max': 12.0}, {'slot': 3, 'watts': 12.0, 'rolling_max': 12.0}, {'slot': 4, 'watts': 24.0, 'rolling_max': 24.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/8",
+    "libs": [
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute classification metrics from `preds` containing binary 0/1 columns `y_true` and `y_pred`.\nUse `sklearn.metrics` with `zero_division=0` so all-negative or missing positive predictions do not warn or error.\nReturn a dict with keys ['accuracy', 'precision', 'recall', 'f1'], each as a Python `float` rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(preds: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(preds: pd.DataFrame):",
+    "canonical_solution": "yt = preds['y_true'].to_numpy(dtype=int)\nyp = preds['y_pred'].to_numpy(dtype=int)\nreturn {\n    'accuracy': round(float(accuracy_score(yt, yp)), 4),\n    'precision': round(float(precision_score(yt, yp, zero_division=0)), 4),\n    'recall': round(float(recall_score(yt, yp, zero_division=0)), 4),\n    'f1': round(float(f1_score(yt, yp, zero_division=0)), 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_balanced_metrics(self):\n        df = pd.DataFrame([\n            {'y_true': 1, 'y_pred': 1},\n            {'y_true': 1, 'y_pred': 0},\n            {'y_true': 0, 'y_pred': 0},\n            {'y_true': 0, 'y_pred': 0},\n        ])\n        res = task_func(df)\n        self.assertAlmostEqual(res['accuracy'], 0.75, places=4)\n        self.assertAlmostEqual(res['precision'], 1.0, places=4)\n        self.assertAlmostEqual(res['recall'], 0.5, places=4)\n        self.assertAlmostEqual(res['f1'], 0.6667, places=4)\n\n    def test_zero_positive_pred_trap(self):\n        df = pd.DataFrame([{'y_true': 1, 'y_pred': 0}, {'y_true': 0, 'y_pred': 0}])\n        res = task_func(df)\n        self.assertEqual(res['precision'], 0.0)\n        self.assertEqual(res['f1'], 0.0)\n"
+  },
+  {
+    "task_id": "PlotV2/8",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove non-finite (NaN/inf) entries from 1D numeric sequence `values`.\nPlot a histogram on a `matplotlib.axes.Axes` using `bins=5` and title 'Scores Distribution'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(values):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(values):",
+    "canonical_solution": "arr = np.asarray(values, dtype=float)\narr = arr[np.isfinite(arr)]\n_, ax = plt.subplots(figsize=(6, 4))\nax.hist(arr, bins=5)\nax.set_title('Scores Distribution')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_histogram_bins_and_counts(self):\n        ax = task_func([1, 2, 3, 4, 5, 6, 7, 8])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 5)\n        self.assertAlmostEqual(sum(p.get_height() for p in ax.patches), 8.0)\n        self.assertEqual(ax.get_title(), 'Scores Distribution')\n        plt.close(ax.figure)\n\n    def test_nan_filtered(self):\n        ax = task_func([1, np.nan, 2, np.inf, 3, 4])\n        self.assertAlmostEqual(sum(p.get_height() for p in ax.patches), 4.0)\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/8",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop non-finite values from `group_a` and `group_b` (experiment #8).\nIf either cleaned group has fewer than 2 values, raise `ValueError`.\nRun Welch's t-test via `scipy.stats.ttest_ind(..., equal_var=False)` and return `(t_stat, p_val)` rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a, group_b):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a, group_b):",
+    "canonical_solution": "a = np.asarray(group_a, dtype=float)\nb = np.asarray(group_b, dtype=float)\na = a[np.isfinite(a)]\nb = b[np.isfinite(b)]\nif a.size < 2 or b.size < 2:\n    raise ValueError('Each group needs at least 2 finite values')\nstat, p = ttest_ind(a, b, equal_var=False)\nreturn (round(float(stat), 4), round(float(p), 4))",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_welch_ttest(self):\n        t, p = task_func([17.0, 19.0, 18.0, float('nan')], [27.0, 29.0, 28.0])\n        self.assertAlmostEqual(t, -12.2474, places=4)\n        self.assertAlmostEqual(p, 0.0003, places=4)\n\n    def test_small_group_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, np.nan], [2.0, 3.0, 4.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/8",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D numeric array `matrix` (batch #8), convert it to `float` and replace any NaN with 0.0.\nL2-normalize each row (`row / norm(row)`). Leave rows with zero L2 norm as all zeros (do not produce NaNs).\nReturn the normalized 2D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(matrix):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(matrix):",
+    "canonical_solution": "arr = np.nan_to_num(np.asarray(matrix, dtype=float), nan=0.0)\nif arr.ndim != 2:\n    raise ValueError('Expected 2D matrix')\nnorms = np.linalg.norm(arr, axis=1, keepdims=True)\nsafe = np.where(norms == 0.0, 1.0, norms)\nout = np.where(norms == 0.0, 0.0, arr / safe)\nreturn np.round(out, 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_row_l2_and_zero_guard(self):\n        res = task_func([[3.0, 4.0], [0.0, 0.0], [float('nan'), 12.0]])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [[0.6, 0.8], [0.0, 0.0], [0.0, 1.0]], atol=1e-4)\n\n    def test_bad_ndim_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, 2.0, 3.0])\n"
+  },
+  {
+    "task_id": "ParseV2/8",
+    "libs": [
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JSON string `payload` containing a list of event objects with `id`, `account`, `status`, and `amount`.\nIf `payload` is invalid JSON or not a list, return `{}`.\nDeduplicate valid entries by `id` keeping the highest `amount`, keep only `status == 'approved'` and `amount >= 30`, and sum `amount` per `account`.\nReturn a dict mapping `account` to rounded total (`2` decimals), sorted by `account`.\nYou should write self-contained code starting with:\n```python\nimport json\n\ndef task_func(payload: str):\n```",
+    "code_prompt": "import json\n\ndef task_func(payload: str):",
+    "canonical_solution": "try:\n    data = json.loads(payload)\nexcept (TypeError, ValueError):\n    return {}\nif not isinstance(data, list):\n    return {}\nbest = {}\nfor row in data:\n    if not isinstance(row, dict):\n        continue\n    eid = row.get('id')\n    acc = row.get('account')\n    st = row.get('status')\n    amt = row.get('amount')\n    if not isinstance(eid, str) or not isinstance(acc, str) or st != 'approved':\n        continue\n    if isinstance(amt, bool) or not isinstance(amt, (int, float)) or amt < 30:\n        continue\n    if eid not in best or amt > best[eid][1]:\n        best[eid] = (acc, float(amt))\ntotals = {}\nfor acc, amt in best.values():\n    totals[acc] = totals.get(acc, 0.0) + amt\nreturn {k: round(v, 2) for k, v in sorted(totals.items())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_and_filter(self):\n        self.assertEqual(task_func('[{\"id\": \"1\", \"account\": \"B\", \"status\": \"approved\", \"amount\": 35.5}, {\"id\": \"1\", \"account\": \"B\", \"status\": \"approved\", \"amount\": 45.25}, {\"id\": \"2\", \"account\": \"A\", \"status\": \"approved\", \"amount\": 30}, {\"id\": \"3\", \"account\": \"A\", \"status\": \"failed\", \"amount\": 999}, {\"id\": \"4\", \"account\": \"A\", \"status\": \"approved\", \"amount\": 29}]'), {'A': 30.0, 'B': 45.25})\n\n    def test_malformed_json(self):\n        self.assertEqual(task_func(\"{broken\"), {})\n        self.assertEqual(task_func('{\"not\": \"list\"}'), {})\n"
+  },
+  {
+    "task_id": "MergeV2/9",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `tasks` with `rates` on `role_id`.\n`tasks` has `role_id` and `hours`; `rates` has `role_id`, `squad`, and `hourly`.\nIgnore rows where `role_id` is missing in `tasks`, fill missing `hourly` and `hours` with 0, and fill missing `squad` with 'Unassigned'.\nCompute `bill = hours * hourly`, aggregate total `bill` by `squad`, round `bill` to 2 decimals, and sort alphabetically by `squad`.\nReturn a pandas DataFrame with exactly ['squad', 'bill'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(tasks: pd.DataFrame, rates: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(tasks: pd.DataFrame, rates: pd.DataFrame):",
+    "canonical_solution": "work = tasks.dropna(subset=['role_id']).copy()\nwork['hours'] = pd.to_numeric(work['hours'], errors='coerce').fillna(0.0)\nmerged = work.merge(rates, on='role_id', how='left')\nmerged['squad'] = merged['squad'].fillna('Unassigned')\nmerged['hourly'] = pd.to_numeric(merged['hourly'], errors='coerce').fillna(0.0)\nmerged['bill'] = merged['hours'] * merged['hourly']\nout = merged.groupby('squad', as_index=False, sort=True)['bill'].sum()\nout['bill'] = out['bill'].round(2)\nreturn out[['squad', 'bill']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['squad', 'bill'])\n        self.assertEqual(res['squad'].tolist(), [e['squad'] for e in expected])\n        for a, b in zip(res['bill'], [e['bill'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'role_id': 'K1', 'hours': 4}, {'role_id': 'K1', 'hours': 6}, {'role_id': 'K2', 'hours': 5}], [{'role_id': 'K1', 'squad': 'Alpha', 'hourly': 2.5}, {'role_id': 'K2', 'squad': 'Beta', 'hourly': 3.0}], [{'squad': 'Alpha', 'bill': 25.0}, {'squad': 'Beta', 'bill': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'role_id': 'K1', 'hours': 3}, {'role_id': 'MISS', 'hours': 10}, {'role_id': None, 'hours': 99}], [{'role_id': 'K1', 'squad': 'Alpha', 'hourly': 4.0}], [{'squad': 'Alpha', 'bill': 12.0}, {'squad': 'Unassigned', 'bill': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/9",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `inventory` containing `depot`, `category`, and `stock`.\nDrop rows where `stock` is non-numeric or negative.\nUse `pivot_table` with index=`depot`, columns=`category`, values=`stock`, aggfunc='sum', and fill_value=0.0.\nReset the index, ensure `depot` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['depot'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(inventory: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(inventory: pd.DataFrame):",
+    "canonical_solution": "work = inventory.copy()\nwork['stock'] = pd.to_numeric(work['stock'], errors='coerce').astype(float)\nwork = work.dropna(subset=['depot', 'category', 'stock'])\nwork = work[work['stock'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['depot'])\npiv = pd.pivot_table(\n    work, index='depot', columns='category', values='stock',\n    aggfunc='sum', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['depot'], r_exp['depot'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'depot': 'B', 'category': 'X', 'stock': 10}, {'depot': 'A', 'category': 'Y', 'stock': 20}, {'depot': 'A', 'category': 'X', 'stock': 30}], ['depot', 'X', 'Y'], [{'depot': 'A', 'X': 30.0, 'Y': 20.0}, {'depot': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'depot': 'A', 'category': 'X', 'stock': 12}, {'depot': 'A', 'category': 'X', 'stock': -5}, {'depot': 'B', 'category': 'Y', 'stock': 'bad'}, {'depot': 'B', 'category': 'X', 'stock': 8}], ['depot', 'X'], [{'depot': 'A', 'X': 12.0}, {'depot': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'depot': 'A', 'category': 'X', 'stock': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['depot'])\n"
+  },
+  {
+    "task_id": "RollingV2/9",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `queue` ascending by `epoch` and clean `depth` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `4`-period trailing rolling `sum` (`min_periods=1`) stored in `rolling_sum`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['epoch', 'depth', 'rolling_sum'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(queue: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(queue: pd.DataFrame):",
+    "canonical_solution": "work = queue.sort_values('epoch').reset_index(drop=True).copy()\nwork['depth'] = pd.to_numeric(work['depth'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_sum'] = work['depth'].rolling(window=4, min_periods=1).sum().round(3)\nreturn work[['epoch', 'depth', 'rolling_sum']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['epoch', 'depth', 'rolling_sum'])\n        self.assertEqual(res['epoch'].tolist(), [r['epoch'] for r in exp])\n        for a, b in zip(res['rolling_sum'], [r['rolling_sum'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'epoch': 3, 'depth': 30}, {'epoch': 1, 'depth': 10}, {'epoch': 2, 'depth': 20}, {'epoch': 4, 'depth': 40}], [{'epoch': 1, 'depth': 10.0, 'rolling_sum': 10.0}, {'epoch': 2, 'depth': 20.0, 'rolling_sum': 30.0}, {'epoch': 3, 'depth': 30.0, 'rolling_sum': 60.0}, {'epoch': 4, 'depth': 40.0, 'rolling_sum': 100.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'epoch': 1, 'depth': 'bad'}, {'epoch': 2, 'depth': 12}, {'epoch': 3, 'depth': None}, {'epoch': 4, 'depth': 24}], [{'epoch': 1, 'depth': 0.0, 'rolling_sum': 0.0}, {'epoch': 2, 'depth': 12.0, 'rolling_sum': 12.0}, {'epoch': 3, 'depth': 12.0, 'rolling_sum': 24.0}, {'epoch': 4, 'depth': 24.0, 'rolling_sum': 48.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/9",
+    "libs": [
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute classification metrics from `fraud` containing binary 0/1 columns `is_fraud` and `pred_fraud`.\nUse `sklearn.metrics` with `zero_division=0` so all-negative or missing positive predictions do not warn or error.\nReturn a dict with keys ['accuracy', 'precision', 'recall', 'f1'], each as a Python `float` rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(fraud: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(fraud: pd.DataFrame):",
+    "canonical_solution": "yt = fraud['is_fraud'].to_numpy(dtype=int)\nyp = fraud['pred_fraud'].to_numpy(dtype=int)\nreturn {\n    'accuracy': round(float(accuracy_score(yt, yp)), 4),\n    'precision': round(float(precision_score(yt, yp, zero_division=0)), 4),\n    'recall': round(float(recall_score(yt, yp, zero_division=0)), 4),\n    'f1': round(float(f1_score(yt, yp, zero_division=0)), 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_balanced_metrics(self):\n        df = pd.DataFrame([\n            {'is_fraud': 1, 'pred_fraud': 1},\n            {'is_fraud': 1, 'pred_fraud': 0},\n            {'is_fraud': 0, 'pred_fraud': 0},\n            {'is_fraud': 0, 'pred_fraud': 0},\n        ])\n        res = task_func(df)\n        self.assertAlmostEqual(res['accuracy'], 0.75, places=4)\n        self.assertAlmostEqual(res['precision'], 1.0, places=4)\n        self.assertAlmostEqual(res['recall'], 0.5, places=4)\n        self.assertAlmostEqual(res['f1'], 0.6667, places=4)\n\n    def test_zero_positive_pred_trap(self):\n        df = pd.DataFrame([{'is_fraud': 1, 'pred_fraud': 0}, {'is_fraud': 0, 'pred_fraud': 0}])\n        res = task_func(df)\n        self.assertEqual(res['precision'], 0.0)\n        self.assertEqual(res['f1'], 0.0)\n"
+  },
+  {
+    "task_id": "PlotV2/9",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter pairs from `(x, y)` to keep only points where both values are finite.\nCreate a scatter plot (`ax.scatter`) of `hours` vs `output` with title 'Hours vs Output'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\n_, ax = plt.subplots(figsize=(6, 4))\nax.scatter(xa[mask], ya[mask])\nax.set_title('Hours vs Output')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_scatter_points(self):\n        ax = task_func([1, 2, 3], [4, 5, 6])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.collections[0].get_offsets()), 3)\n        self.assertEqual(ax.get_title(), 'Hours vs Output')\n        plt.close(ax.figure)\n\n    def test_nan_pair_filtered(self):\n        ax = task_func([1, np.nan, 3], [4, 5, np.nan])\n        self.assertEqual(len(ax.collections[0].get_offsets()), 1)\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/9",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Remove NaN/non-finite values from 1D numeric `readings` (#9 sensor batch).\nIf fewer than 2 values remain or all finite values are identical (std == 0), return a 1D NumPy float array of zeros matching the cleaned length.\nOtherwise compute `scipy.stats.zscore` and return a 1D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(readings):",
+    "canonical_solution": "arr = np.asarray(readings, dtype=float)\narr = arr[np.isfinite(arr)]\nif arr.size < 2 or np.allclose(arr, arr[0]):\n    return np.zeros(arr.size, dtype=float)\nreturn np.round(zscore(arr), 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_zscore_with_nan(self):\n        res = task_func([18.0, 28.0, 38.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [-1.2247, 0.0, 1.2247], atol=1e-4)\n\n    def test_constant_zero_std(self):\n        res = task_func([5.0, 5.0, np.nan, 5.0])\n        np.testing.assert_allclose(res, [0.0, 0.0, 0.0])\n"
+  },
+  {
+    "task_id": "NumpyV2/9",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a 2D array `docs` (N x D) and 1D `query` (D,), compute cosine similarity between `query` and each row of `docs` (case #9).\nTreat any zero-norm doc row (or zero-norm query) as having similarity 0.0.\nReturn a Python `list[int]` of the top `min(k, N)` row indices sorted by descending similarity (break ties by smaller row index).\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(docs, query, k=2):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(docs, query, k=2):",
+    "canonical_solution": "d = np.asarray(docs, dtype=float)\nq = np.asarray(query, dtype=float)\nif d.shape[0] == 0 or k <= 0:\n    return []\nq_norm = float(np.linalg.norm(q))\nd_norms = np.linalg.norm(d, axis=1)\nsims = np.zeros(d.shape[0], dtype=float)\nif q_norm > 0:\n    nz = d_norms > 0\n    sims[nz] = (d[nz] @ q) / (d_norms[nz] * q_norm)\norder = sorted(range(d.shape[0]), key=lambda i: (-round(float(sims[i]), 12), i))\nreturn order[:min(k, d.shape[0])]",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_topk_cosine(self):\n        res = task_func([[1.0, 0.0], [0.0, 0.0], [0.8, 0.6], [1.0, 0.0]], [1.0, 0.6000000000000001], k=2)\n        self.assertEqual(res, [2, 0])\n\n    def test_zero_query_tie_break(self):\n        self.assertEqual(task_func([[1, 0], [0, 1], [1, 1]], [0, 0], k=2), [0, 1])\n"
+  },
+  {
+    "task_id": "ParseV2/9",
+    "libs": [
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JSON string `payload` containing a list of event objects with `id`, `account`, `status`, and `amount`.\nIf `payload` is invalid JSON or not a list, return `{}`.\nDeduplicate valid entries by `id` keeping the highest `amount`, keep only `status == 'cleared'` and `amount >= 40`, and sum `amount` per `account`.\nReturn a dict mapping `account` to rounded total (`2` decimals), sorted by `account`.\nYou should write self-contained code starting with:\n```python\nimport json\n\ndef task_func(payload: str):\n```",
+    "code_prompt": "import json\n\ndef task_func(payload: str):",
+    "canonical_solution": "try:\n    data = json.loads(payload)\nexcept (TypeError, ValueError):\n    return {}\nif not isinstance(data, list):\n    return {}\nbest = {}\nfor row in data:\n    if not isinstance(row, dict):\n        continue\n    eid = row.get('id')\n    acc = row.get('account')\n    st = row.get('status')\n    amt = row.get('amount')\n    if not isinstance(eid, str) or not isinstance(acc, str) or st != 'cleared':\n        continue\n    if isinstance(amt, bool) or not isinstance(amt, (int, float)) or amt < 40:\n        continue\n    if eid not in best or amt > best[eid][1]:\n        best[eid] = (acc, float(amt))\ntotals = {}\nfor acc, amt in best.values():\n    totals[acc] = totals.get(acc, 0.0) + amt\nreturn {k: round(v, 2) for k, v in sorted(totals.items())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_and_filter(self):\n        self.assertEqual(task_func('[{\"id\": \"1\", \"account\": \"B\", \"status\": \"cleared\", \"amount\": 45.5}, {\"id\": \"1\", \"account\": \"B\", \"status\": \"cleared\", \"amount\": 55.25}, {\"id\": \"2\", \"account\": \"A\", \"status\": \"cleared\", \"amount\": 40}, {\"id\": \"3\", \"account\": \"A\", \"status\": \"failed\", \"amount\": 999}, {\"id\": \"4\", \"account\": \"A\", \"status\": \"cleared\", \"amount\": 39}]'), {'A': 40.0, 'B': 55.25})\n\n    def test_malformed_json(self):\n        self.assertEqual(task_func(\"{broken\"), {})\n        self.assertEqual(task_func('{\"not\": \"list\"}'), {})\n"
+  },
+  {
+    "task_id": "MergeV2/10",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Left-join `bookings` with `rooms` on `room_id`.\n`bookings` has `room_id` and `nights`; `rooms` has `room_id`, `wing`, and `nightly`.\nIgnore rows where `room_id` is missing in `bookings`, fill missing `nightly` and `nights` with 0, and fill missing `wing` with 'Unassigned'.\nCompute `total = nights * nightly`, aggregate total `total` by `wing`, round `total` to 1 decimals, and sort alphabetically by `wing`.\nReturn a pandas DataFrame with exactly ['wing', 'total'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(bookings: pd.DataFrame, rooms: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(bookings: pd.DataFrame, rooms: pd.DataFrame):",
+    "canonical_solution": "work = bookings.dropna(subset=['room_id']).copy()\nwork['nights'] = pd.to_numeric(work['nights'], errors='coerce').fillna(0.0)\nmerged = work.merge(rooms, on='room_id', how='left')\nmerged['wing'] = merged['wing'].fillna('Unassigned')\nmerged['nightly'] = pd.to_numeric(merged['nightly'], errors='coerce').fillna(0.0)\nmerged['total'] = merged['nights'] * merged['nightly']\nout = merged.groupby('wing', as_index=False, sort=True)['total'].sum()\nout['total'] = out['total'].round(1)\nreturn out[['wing', 'total']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_res(self, l_rec, r_rec, expected):\n        res = task_func(pd.DataFrame(l_rec), pd.DataFrame(r_rec))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['wing', 'total'])\n        self.assertEqual(res['wing'].tolist(), [e['wing'] for e in expected])\n        for a, b in zip(res['total'], [e['total'] for e in expected]):\n            self.assertAlmostEqual(float(a), float(b), places=4)\n\n    def test_normal_join(self):\n        self.check_res([{'room_id': 'K1', 'nights': 4}, {'room_id': 'K1', 'nights': 6}, {'room_id': 'K2', 'nights': 5}], [{'room_id': 'K1', 'wing': 'Alpha', 'nightly': 2.5}, {'room_id': 'K2', 'wing': 'Beta', 'nightly': 3.0}], [{'wing': 'Alpha', 'total': 25.0}, {'wing': 'Beta', 'total': 15.0}])\n\n    def test_unmatched_and_missing_key_trap(self):\n        self.check_res([{'room_id': 'K1', 'nights': 3}, {'room_id': 'MISS', 'nights': 10}, {'room_id': None, 'nights': 99}], [{'room_id': 'K1', 'wing': 'Alpha', 'nightly': 4.0}], [{'wing': 'Alpha', 'total': 12.0}, {'wing': 'Unassigned', 'total': 0.0}])\n"
+  },
+  {
+    "task_id": "PivotV2/10",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a pivot summary from `clicks` containing `country`, `device`, and `ctr`.\nDrop rows where `ctr` is non-numeric or negative.\nUse `pivot_table` with index=`country`, columns=`device`, values=`ctr`, aggfunc='mean', and fill_value=0.0.\nReset the index, ensure `country` is sorted alphabetically and pivoted value columns are sorted alphabetically, and round numeric values to 2 decimals.\nIf no valid rows remain, return an empty DataFrame with column ['country'].\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\n\ndef task_func(clicks: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(clicks: pd.DataFrame):",
+    "canonical_solution": "work = clicks.copy()\nwork['ctr'] = pd.to_numeric(work['ctr'], errors='coerce').astype(float)\nwork = work.dropna(subset=['country', 'device', 'ctr'])\nwork = work[work['ctr'] >= 0]\nif work.empty:\n    return pd.DataFrame(columns=['country'])\npiv = pd.pivot_table(\n    work, index='country', columns='device', values='ctr',\n    aggfunc='mean', fill_value=0.0\n)\npiv = piv.reindex(sorted(piv.columns), axis=1).sort_index()\npiv = piv.round(2).reset_index()\npiv.columns.name = None\nreturn piv",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, cols, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), cols)\n        self.assertEqual(len(res), len(exp))\n        for r_act, r_exp in zip(res.to_dict('records'), exp):\n            self.assertEqual(r_act['country'], r_exp['country'])\n            for c in cols[1:]:\n                self.assertAlmostEqual(float(r_act[c]), float(r_exp[c]), places=4)\n\n    def test_normal_pivot(self):\n        self.check_df([{'country': 'B', 'device': 'X', 'ctr': 10}, {'country': 'A', 'device': 'Y', 'ctr': 20}, {'country': 'A', 'device': 'X', 'ctr': 30}], ['country', 'X', 'Y'], [{'country': 'A', 'X': 30.0, 'Y': 20.0}, {'country': 'B', 'X': 10.0, 'Y': 0.0}])\n\n    def test_negative_and_bad_value_trap(self):\n        self.check_df([{'country': 'A', 'device': 'X', 'ctr': 12}, {'country': 'A', 'device': 'X', 'ctr': -5}, {'country': 'B', 'device': 'Y', 'ctr': 'bad'}, {'country': 'B', 'device': 'X', 'ctr': 8}], ['country', 'X'], [{'country': 'A', 'X': 12.0}, {'country': 'B', 'X': 8.0}])\n\n    def test_all_invalid_empty(self):\n        res = task_func(pd.DataFrame([{'country': 'A', 'device': 'X', 'ctr': -1}]))\n        self.assertTrue(res.empty)\n        self.assertEqual(list(res.columns), ['country'])\n"
+  },
+  {
+    "task_id": "RollingV2/10",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Sort `inventory` ascending by `day` and clean `stock` by coercing non-numeric entries to NaN and forward-filling missing values (then back-filling any leading NaNs with 0.0).\nCompute a `3`-period trailing rolling `min` (`min_periods=1`) stored in `rolling_min`, rounded to 3 decimals.\nReturn a pandas DataFrame with exactly ['day', 'stock', 'rolling_min'] and reset index.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(inventory: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(inventory: pd.DataFrame):",
+    "canonical_solution": "work = inventory.sort_values('day').reset_index(drop=True).copy()\nwork['stock'] = pd.to_numeric(work['stock'], errors='coerce').ffill().fillna(0.0).astype(float)\nwork['rolling_min'] = work['stock'].rolling(window=3, min_periods=1).min().round(3)\nreturn work[['day', 'stock', 'rolling_min']]",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def check_df(self, data, exp):\n        res = task_func(pd.DataFrame(data))\n        self.assertIs(type(res), pd.DataFrame)\n        self.assertEqual(list(res.columns), ['day', 'stock', 'rolling_min'])\n        self.assertEqual(res['day'].tolist(), [r['day'] for r in exp])\n        for a, b in zip(res['rolling_min'], [r['rolling_min'] for r in exp]):\n            self.assertAlmostEqual(float(a), float(b), places=3)\n\n    def test_unsorted_rolling(self):\n        self.check_df([{'day': 3, 'stock': 30}, {'day': 1, 'stock': 10}, {'day': 2, 'stock': 20}, {'day': 4, 'stock': 40}], [{'day': 1, 'stock': 10.0, 'rolling_min': 10.0}, {'day': 2, 'stock': 20.0, 'rolling_min': 10.0}, {'day': 3, 'stock': 30.0, 'rolling_min': 10.0}, {'day': 4, 'stock': 40.0, 'rolling_min': 20.0}])\n\n    def test_leading_and_interior_nan_trap(self):\n        self.check_df([{'day': 1, 'stock': 'bad'}, {'day': 2, 'stock': 12}, {'day': 3, 'stock': None}, {'day': 4, 'stock': 24}], [{'day': 1, 'stock': 0.0, 'rolling_min': 0.0}, {'day': 2, 'stock': 12.0, 'rolling_min': 0.0}, {'day': 3, 'stock': 12.0, 'rolling_min': 0.0}, {'day': 4, 'stock': 24.0, 'rolling_min': 12.0}])\n"
+  },
+  {
+    "task_id": "SklearnV2/10",
+    "libs": [
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute classification metrics from `churn` containing binary 0/1 columns `churned` and `predicted`.\nUse `sklearn.metrics` with `zero_division=0` so all-negative or missing positive predictions do not warn or error.\nReturn a dict with keys ['accuracy', 'precision', 'recall', 'f1'], each as a Python `float` rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(churn: pd.DataFrame):\n```",
+    "code_prompt": "import pandas as pd\nfrom sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score\n\ndef task_func(churn: pd.DataFrame):",
+    "canonical_solution": "yt = churn['churned'].to_numpy(dtype=int)\nyp = churn['predicted'].to_numpy(dtype=int)\nreturn {\n    'accuracy': round(float(accuracy_score(yt, yp)), 4),\n    'precision': round(float(precision_score(yt, yp, zero_division=0)), 4),\n    'recall': round(float(recall_score(yt, yp, zero_division=0)), 4),\n    'f1': round(float(f1_score(yt, yp, zero_division=0)), 4),\n}",
+    "test": "import unittest\nimport pandas as pd\n\nclass TestCases(unittest.TestCase):\n    def test_balanced_metrics(self):\n        df = pd.DataFrame([\n            {'churned': 1, 'predicted': 1},\n            {'churned': 1, 'predicted': 0},\n            {'churned': 0, 'predicted': 0},\n            {'churned': 0, 'predicted': 0},\n        ])\n        res = task_func(df)\n        self.assertAlmostEqual(res['accuracy'], 0.75, places=4)\n        self.assertAlmostEqual(res['precision'], 1.0, places=4)\n        self.assertAlmostEqual(res['recall'], 0.5, places=4)\n        self.assertAlmostEqual(res['f1'], 0.6667, places=4)\n\n    def test_zero_positive_pred_trap(self):\n        df = pd.DataFrame([{'churned': 1, 'predicted': 0}, {'churned': 0, 'predicted': 0}])\n        res = task_func(df)\n        self.assertEqual(res['precision'], 0.0)\n        self.assertEqual(res['f1'], 0.0)\n"
+  },
+  {
+    "task_id": "PlotV2/10",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot 1D numeric `series` on a `matplotlib.axes.Axes` against index `0..N-1`, and also plot a horizontal dashed reference line at the finite mean (`ax.axhline`).\nReplace non-finite values with the finite mean before plotting the series. Set title to 'Sales Trend'.\nReturn ONLY the `matplotlib.axes.Axes` object.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(series):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(series):",
+    "canonical_solution": "arr = np.asarray(series, dtype=float)\nmean_val = float(np.mean(arr[np.isfinite(arr)]))\nclean = np.where(np.isfinite(arr), arr, mean_val)\n_, ax = plt.subplots(figsize=(6, 4))\nax.plot(np.arange(clean.size), clean)\nax.axhline(mean_val, linestyle='--')\nax.set_title('Sales Trend')\nreturn ax",
+    "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_line_and_mean_ref(self):\n        ax = task_func([10, 20, 30])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.lines), 2)\n        np.testing.assert_allclose(ax.lines[0].get_ydata(), [10, 20, 30])\n        self.assertEqual(ax.get_title(), 'Sales Trend')\n        plt.close(ax.figure)\n\n    def test_nan_filled_with_mean(self):\n        ax = task_func([10, np.nan, 30])\n        np.testing.assert_allclose(ax.lines[0].get_ydata(), [10, 20, 30])\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "ScipyV2/10",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Drop any index where either `x` or `y` is non-finite (dataset #10).\nIf fewer than 2 valid pairs remain or either vector has zero variance, return `(0.0, 1.0)`.\nOtherwise return `(r, p_value)` from `scipy.stats.pearsonr`, both as Python floats rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x, y):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nya = np.asarray(y, dtype=float)\nmask = np.isfinite(xa) & np.isfinite(ya)\nxa, ya = xa[mask], ya[mask]\nif xa.size < 2 or np.allclose(xa, xa[0]) or np.allclose(ya, ya[0]):\n    return (0.0, 1.0)\nr, p = pearsonr(xa, ya)\nreturn (round(float(r), 4), round(float(p), 4))",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_corr_with_nan(self):\n        r, p = task_func([1.0, 2.0, 3.0, 4.0, float('nan')], [11.0, 13.0, 15.0, 17.0, 99.0])\n        self.assertAlmostEqual(r, 1.0, places=4)\n        self.assertAlmostEqual(p, 0.0, places=4)\n\n    def test_constant_guard(self):\n        self.assertEqual(task_func([5, 5, 5], [1, 2, 3]), (0.0, 1.0))\n"
+  },
+  {
+    "task_id": "NumpyV2/10",
+    "libs": [
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean 1D numeric sequence `voltages` by replacing non-finite entries with the median of finite values (return empty float array if none are finite).\nClip the array to the `[20, 80]` percentiles computed via `np.percentile`.\nReturn a 1D NumPy float array rounded to 4 decimals.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\n\ndef task_func(voltages):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(voltages):",
+    "canonical_solution": "arr = np.asarray(voltages, dtype=float).ravel()\nfinite = arr[np.isfinite(arr)]\nif finite.size == 0:\n    return np.array([], dtype=float)\nmed = float(np.median(finite))\nclean = np.where(np.isfinite(arr), arr, med)\nlo, hi = np.percentile(clean, [20, 80])\nreturn np.round(np.clip(clean, lo, hi), 4)",
+    "test": "import unittest\nimport numpy as np\n\nclass TestCases(unittest.TestCase):\n    def test_percentile_clip_and_nan(self):\n        res = task_func([1.0, 10.0, 12.0, 14.0, 16.0, 109.0, float('nan')])\n        self.assertIs(type(res), np.ndarray)\n        np.testing.assert_allclose(res, [10.4, 10.4, 12.0, 14.0, 15.6, 15.6, 13.0], atol=1e-2)\n\n    def test_all_nan_empty(self):\n        res = task_func([np.nan, np.inf])\n        self.assertEqual(res.size, 0)\n"
+  },
+  {
+    "task_id": "ParseV2/10",
+    "libs": [
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JSON string `payload` containing a list of event objects with `id`, `account`, `status`, and `amount`.\nIf `payload` is invalid JSON or not a list, return `{}`.\nDeduplicate valid entries by `id` keeping the highest `amount`, keep only `status == 'posted'` and `amount >= 50`, and sum `amount` per `account`.\nReturn a dict mapping `account` to rounded total (`2` decimals), sorted by `account`.\nYou should write self-contained code starting with:\n```python\nimport json\n\ndef task_func(payload: str):\n```",
+    "code_prompt": "import json\n\ndef task_func(payload: str):",
+    "canonical_solution": "try:\n    data = json.loads(payload)\nexcept (TypeError, ValueError):\n    return {}\nif not isinstance(data, list):\n    return {}\nbest = {}\nfor row in data:\n    if not isinstance(row, dict):\n        continue\n    eid = row.get('id')\n    acc = row.get('account')\n    st = row.get('status')\n    amt = row.get('amount')\n    if not isinstance(eid, str) or not isinstance(acc, str) or st != 'posted':\n        continue\n    if isinstance(amt, bool) or not isinstance(amt, (int, float)) or amt < 50:\n        continue\n    if eid not in best or amt > best[eid][1]:\n        best[eid] = (acc, float(amt))\ntotals = {}\nfor acc, amt in best.values():\n    totals[acc] = totals.get(acc, 0.0) + amt\nreturn {k: round(v, 2) for k, v in sorted(totals.items())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_and_filter(self):\n        self.assertEqual(task_func('[{\"id\": \"1\", \"account\": \"B\", \"status\": \"posted\", \"amount\": 55.5}, {\"id\": \"1\", \"account\": \"B\", \"status\": \"posted\", \"amount\": 65.25}, {\"id\": \"2\", \"account\": \"A\", \"status\": \"posted\", \"amount\": 50}, {\"id\": \"3\", \"account\": \"A\", \"status\": \"failed\", \"amount\": 999}, {\"id\": \"4\", \"account\": \"A\", \"status\": \"posted\", \"amount\": 49}]'), {'A': 50.0, 'B': 65.25})\n\n    def test_malformed_json(self):\n        self.assertEqual(task_func(\"{broken\"), {})\n        self.assertEqual(task_func('{\"not\": \"list\"}'), {})\n"
+  }
+]
