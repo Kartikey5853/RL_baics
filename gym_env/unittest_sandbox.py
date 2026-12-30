@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -346,10 +347,35 @@ def is_prompt_contaminated(
 def make_unittest_trl_reward_func(
     mode: str = "binary",
     timeout_s: float = 12.0,
+    max_workers: int = 4,
 ) -> Callable[..., list[float]]:
     """Build a TRL `GRPOTrainer`-compatible reward function for BigCodeBench-style `unittest` tasks."""
     if mode not in ("binary", "shaped"):
         raise ValueError(f"Unsupported reward mode: {mode}")
+
+    def _score_one(item: tuple[Any, str, str, str]) -> tuple[float, str]:
+        comp, t_code, c_prompt, ep = item
+        text = _completion_to_text(comp)
+        code, prep_status, had_block = prepare_unittest_solution(
+            text,
+            code_prompt=c_prompt,
+            entry_point=ep,
+        )
+        if prep_status in ("syntax_error", "missing_entry_point"):
+            r = 0.05 if (mode == "shaped" and prep_status == "missing_entry_point" and had_block) else 0.0
+            return r, prep_status
+
+        exec_res = run_unittest_suite(code, t_code, timeout_s=timeout_s)
+        if exec_res.status == "blocked_cheat":
+            return 0.0, "blocked_cheat"
+        if mode == "binary":
+            return (1.0 if exec_res.status == "passed" else 0.0), exec_res.status
+
+        r = 0.10 + (0.05 if had_block else 0.0)
+        r += 0.65 * (exec_res.passed_count / max(1, exec_res.total_count))
+        if exec_res.status == "passed":
+            r += 0.20
+        return round(r, 6), exec_res.status
 
     def unittest_gym_reward(
         completions: list[Any],
@@ -363,49 +389,21 @@ def make_unittest_trl_reward_func(
         ep_list = entry_point if entry_point is not None else ["task_func"] * n
         log_metric = kwargs.get("log_metric")
 
-        rewards: list[float] = []
-        passed_all = 0
-        syntax_errors = 0
-        timeouts = 0
-        cheats = 0
+        items = list(zip(completions, test, cp_list, ep_list))
+        if max_workers > 1 and n > 1:
+            with ThreadPoolExecutor(max_workers=min(max_workers, n)) as pool:
+                scored = list(pool.map(_score_one, items))
+        else:
+            scored = [_score_one(it) for it in items]
 
-        for comp, t_code, c_prompt, ep in zip(completions, test, cp_list, ep_list):
-            text = _completion_to_text(comp)
-            code, prep_status, had_block = prepare_unittest_solution(
-                text,
-                code_prompt=c_prompt,
-                entry_point=ep,
-            )
-            if prep_status in ("syntax_error", "missing_entry_point"):
-                if prep_status == "syntax_error":
-                    syntax_errors += 1
-                rewards.append(0.05 if (mode == "shaped" and prep_status == "missing_entry_point" and had_block) else 0.0)
-                continue
-
-            exec_res = run_unittest_suite(code, t_code, timeout_s=timeout_s)
-            if exec_res.status == "passed":
-                passed_all += 1
-            elif exec_res.status == "timeout":
-                timeouts += 1
-            elif exec_res.status == "blocked_cheat":
-                cheats += 1
-
-            if exec_res.status == "blocked_cheat":
-                rewards.append(0.0)
-            elif mode == "binary":
-                rewards.append(1.0 if exec_res.status == "passed" else 0.0)
-            else:
-                r = 0.10 + (0.05 if had_block else 0.0)
-                r += 0.65 * (exec_res.passed_count / max(1, exec_res.total_count))
-                if exec_res.status == "passed":
-                    r += 0.20
-                rewards.append(round(r, 6))
+        rewards = [r for r, _ in scored]
+        statuses = [st for _, st in scored]
 
         if callable(log_metric) and n > 0:
-            log_metric("gym/exact_pass_rate", passed_all / n)
-            log_metric("gym/syntax_error_rate", syntax_errors / n)
-            log_metric("gym/timeout_rate", timeouts / n)
-            log_metric("gym/blocked_cheat_rate", cheats / n)
+            log_metric("gym/exact_pass_rate", sum(s == "passed" for s in statuses) / n)
+            log_metric("gym/syntax_error_rate", sum(s == "syntax_error" for s in statuses) / n)
+            log_metric("gym/timeout_rate", sum(s == "timeout" for s in statuses) / n)
+            log_metric("gym/blocked_cheat_rate", sum(s == "blocked_cheat" for s in statuses) / n)
 
         return rewards
 

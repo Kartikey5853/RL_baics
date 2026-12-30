@@ -85,23 +85,29 @@ class TestCustomBCBPipeline(unittest.TestCase):
         self.assertEqual(prep, "ok_with_imports")
         self.assertIn("import math", sol)
 
-        reward_fn = make_unittest_trl_reward_func(mode="binary", timeout_s=5.0)
+        reward_fn = make_unittest_trl_reward_func(mode="binary", timeout_s=5.0, max_workers=4)
         test_code = (
             "import unittest\n"
             "class TestCases(unittest.TestCase):\n"
             "    def test_a(self): self.assertEqual(task_func(9), 3.0)\n"
             "    def test_b(self): self.assertEqual(task_func(0), 0.0)\n"
         )
+        logged = {}
         rewards = reward_fn(
             completions=[
                 "```python\ndef task_func(x):\n    return math.sqrt(x)\n```",
                 "```python\ndef task_func(x):\n    return -1\n```",
+                "```python\ndef task_func(x):\n    return math.sqrt(x)\n```",
+                "bad syntax (",
             ],
-            test=[test_code, test_code],
-            code_prompt=[code_prompt, code_prompt],
-            entry_point=["task_func", "task_func"],
+            test=[test_code] * 4,
+            code_prompt=[code_prompt] * 4,
+            entry_point=["task_func"] * 4,
+            log_metric=lambda k, v: logged.__setitem__(k, v),
         )
-        self.assertEqual(rewards, [1.0, 0.0])
+        self.assertEqual(rewards, [1.0, 0.0, 1.0, 0.0])
+        self.assertAlmostEqual(logged["gym/exact_pass_rate"], 0.5)
+        self.assertAlmostEqual(logged["gym/syntax_error_rate"], 0.25)
 
     def test_boilerplate_strip_prevents_false_contamination_and_detects_real_leak(self) -> None:
         eval_p = "Calculate rolling weekly mean of warehouse product demand.\nYou should write self-contained code starting with:\n```python\ndef task_func(df):\n```"
