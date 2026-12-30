@@ -1,0 +1,142 @@
+"""Unit tests for unittest sandbox, quality gates, and custom BCB calibration pipeline."""
+
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT_DIR)
+
+from gym_env.unittest_sandbox import (
+    build_prompt_fingerprints,
+    is_prompt_contaminated,
+    make_unittest_trl_reward_func,
+    prepare_unittest_solution,
+    run_unittest_suite,
+    verify_task_quality,
+)
+
+
+def _load_calib_module():
+    path = os.path.join(ROOT_DIR, "scripts", "12_calibrate_custom_bcb.py")
+    spec = importlib.util.spec_from_file_location("calib_custom_bcb", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["calib_custom_bcb"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+calib = _load_calib_module()
+
+
+class TestCustomBCBPipeline(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="bcb_pipe_")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_verify_task_quality_accepts_good_and_rejects_weak_or_broken(self) -> None:
+        code_prompt = "def task_func(x):"
+        good_sol = "    return x * 2"
+        good_test = (
+            "import unittest\n"
+            "class TestCases(unittest.TestCase):\n"
+            "    def test_a(self): self.assertEqual(task_func(3), 6)\n"
+            "    def test_b(self): self.assertEqual(task_func(0), 0)\n"
+        )
+        res = verify_task_quality(code_prompt, good_sol, good_test, timeout_s=5.0)
+        self.assertTrue(res.ok, res)
+        self.assertEqual(res.tests_run, 2)
+
+        weak_test = (
+            "import unittest\n"
+            "class TestCases(unittest.TestCase):\n"
+            "    def test_a(self): self.assertTrue(True)\n"
+            "    def test_b(self): self.assertEqual(1, 1)\n"
+        )
+        weak_res = verify_task_quality(code_prompt, good_sol, weak_test, timeout_s=5.0)
+        self.assertFalse(weak_res.ok)
+        self.assertEqual(weak_res.reason, "weak_tests_stub_passed")
+
+        bad_res = verify_task_quality(code_prompt, "    return x + 1", good_test, timeout_s=5.0)
+        self.assertFalse(bad_res.ok)
+        self.assertEqual(bad_res.reason, "canonical_assertion_error")
+
+    def test_sandbox_blocks_sys_exit_and_timeouts(self) -> None:
+        test_code = (
+            "import unittest\n"
+            "class TestCases(unittest.TestCase):\n"
+            "    def test_a(self): self.assertEqual(task_func(2), 4)\n"
+        )
+        cheat_res = run_unittest_suite("import sys\ndef task_func(x):\n    sys.exit(0)\n", test_code, timeout_s=5.0)
+        self.assertEqual(cheat_res.status, "blocked_cheat")
+
+        to_res = run_unittest_suite("import time\ndef task_func(x):\n    time.sleep(5)\n    return 4\n", test_code, timeout_s=0.4)
+        self.assertEqual(to_res.status, "timeout")
+
+    def test_trl_reward_func_and_import_repair(self) -> None:
+        code_prompt = "import math\n\ndef task_func(x):"
+        sol, prep, _ = prepare_unittest_solution("```python\ndef task_func(x):\n    return math.sqrt(x)\n```", code_prompt, "task_func")
+        self.assertEqual(prep, "ok_with_imports")
+        self.assertIn("import math", sol)
+
+        reward_fn = make_unittest_trl_reward_func(mode="binary", timeout_s=5.0)
+        test_code = (
+            "import unittest\n"
+            "class TestCases(unittest.TestCase):\n"
+            "    def test_a(self): self.assertEqual(task_func(9), 3.0)\n"
+            "    def test_b(self): self.assertEqual(task_func(0), 0.0)\n"
+        )
+        rewards = reward_fn(
+            completions=[
+                "```python\ndef task_func(x):\n    return math.sqrt(x)\n```",
+                "```python\ndef task_func(x):\n    return -1\n```",
+            ],
+            test=[test_code, test_code],
+            code_prompt=[code_prompt, code_prompt],
+            entry_point=["task_func", "task_func"],
+        )
+        self.assertEqual(rewards, [1.0, 0.0])
+
+    def test_boilerplate_strip_prevents_false_contamination_and_detects_real_leak(self) -> None:
+        eval_p = "Calculate rolling weekly mean of warehouse product demand.\nYou should write self-contained code starting with:\n```python\ndef task_func(df):\n```"
+        sets, grams = build_prompt_fingerprints([calib.strip_prompt_boilerplate(eval_p)])
+
+        clean_p = "Compute patient wait time IQR across hospital departments.\nYou should write self-contained code starting with:\n```python\ndef task_func(df):\n```"
+        self.assertIsNone(is_prompt_contaminated(calib.strip_prompt_boilerplate(clean_p), sets, grams))
+
+        leaked_p = "Calculate rolling weekly mean of warehouse product demand per site.\nYou should write self-contained code starting with:\n```python\ndef task_func(df):\n```"
+        self.assertEqual(is_prompt_contaminated(calib.strip_prompt_boilerplate(leaked_p), sets, grams), "7gram_match")
+
+    def test_load_multi_json_and_raw_dataset_and_merge(self) -> None:
+        raw_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw.json")
+        tasks = calib.load_multi_json(raw_path)
+        self.assertEqual(len(tasks), 80)
+        self.assertEqual(len({t["task_id"] for t in tasks}), 80)
+
+        multi_path = os.path.join(self.tmpdir, "multi.json")
+        with open(multi_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps([tasks[0]]) + "\n\n" + json.dumps([tasks[0], tasks[1]]))
+        deduped = calib.load_multi_json(multi_path)
+        self.assertEqual(len(deduped), 2)
+
+        for shard, bucket, passes in ((0, "goldilocks", 2), (1, "too_easy", 4)):
+            vp, cp = calib.shard_paths(self.tmpdir, "t", shard)
+            with open(vp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"task_id": f"X/{shard}", "bucket": bucket, "passes": passes, "k": 4}) + "\n")
+            with open(cp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"task_id": f"X/{shard}", "status": bucket, "passes": passes, "k": 4}) + "\n")
+        calib.merge_shards(self.tmpdir, "t", 2)
+        with open(os.path.join(self.tmpdir, "t_goldilocks_train.jsonl"), "r", encoding="utf-8") as fh:
+            gold = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertEqual(len(gold), 1)
+        self.assertEqual(gold[0]["task_id"], "X/0")
+
+
+if __name__ == "__main__":
+    unittest.main()

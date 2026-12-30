@@ -20,5 +20,8 @@ wandb/
 logs/
 data/kodcode_*clean_pool.jsonl
 data/kodcode_*calibration_log.jsonl
+data/custom_bcb_*shard_*.jsonl
+data/custom_bcb_calibration_log.jsonl
+data/custom_bcb_verified_pool.jsonl
 .env
 .DS_Store
