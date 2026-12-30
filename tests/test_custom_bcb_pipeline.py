@@ -116,7 +116,7 @@ class TestCustomBCBPipeline(unittest.TestCase):
     def test_load_multi_json_and_raw_dataset_and_merge(self) -> None:
         raw_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw.json")
         tasks = calib.load_multi_json(raw_path)
-        self.assertEqual(len(tasks), 160)
+        self.assertEqual(len(tasks), 240)
         self.assertEqual(len({t["task_id"] for t in tasks}), len(tasks))
 
         multi_path = os.path.join(self.tmpdir, "multi.json")
