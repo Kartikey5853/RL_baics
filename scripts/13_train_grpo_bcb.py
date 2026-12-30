@@ -12,7 +12,7 @@ from typing import Any
 import torch
 from datasets import load_dataset
 from peft import LoraConfig
-from transformers import AutoTokenizer, BitsAndBytesConfig, TrainerCallback
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainerCallback
 from trl import GRPOConfig, GRPOTrainer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,16 +25,17 @@ DEFAULT_TRAIN_FILE = os.path.join(ROOT_DIR, "data", "custom_bcb_all_goldilocks_t
 
 
 class JsonlMetricsCallback(TrainerCallback):
-    """Persist TRL step metrics to JSONL and print concise live progress."""
+    """Persist TRL step metrics to JSONL on rank 0 and print concise live progress."""
 
     def __init__(self, log_path: str) -> None:
         self.log_path = log_path
-        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
-        with open(self.log_path, "w", encoding="utf-8"):
-            pass
+        if int(os.environ.get("RANK", "0")) == 0:
+            os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+            with open(self.log_path, "w", encoding="utf-8"):
+                pass
 
     def on_log(self, args, state, control, logs=None, **kwargs) -> None:
-        if not logs:
+        if not logs or not state.is_world_process_zero:
             return
         entry = {"step": int(state.global_step), "epoch": state.epoch, **logs}
         with open(self.log_path, "a", encoding="utf-8") as fh:
@@ -82,22 +83,36 @@ def main() -> None:
     parser.add_argument("--use-4bit", action="store_true", help="Load base in 4-bit NF4 instead of fp16/bf16")
     parser.add_argument("--save-steps", type=int, default=25)
     parser.add_argument("--resume-from-checkpoint", default=None)
+    parser.add_argument("--precache", action="store_true", help="Pre-download model/tokenizer before DDP launch")
     parser.add_argument("--smoke", action="store_true", help="Run 2 optimizer steps to verify VRAM & speed")
     args = parser.parse_args()
+
+    if args.precache:
+        AutoTokenizer.from_pretrained(args.model_dir)
+        AutoModelForCausalLM.from_pretrained(args.model_dir, torch_dtype=torch.float16, low_cpu_mem_usage=True)
+        print(f"Pre-cached {args.model_dir}")
+        return
 
     if not torch.cuda.is_available():
         raise SystemExit("CUDA GPU is required for GRPO training.")
 
-    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    is_main = int(os.environ.get("RANK", "0")) == 0
+    torch.cuda.set_device(local_rank)
+
+    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(local_rank)[0] >= 8 else torch.float16
     use_bf16 = compute_dtype == torch.bfloat16
-    print(f"GPU: {torch.cuda.get_device_name(0)} | dtype={compute_dtype} | 4-bit={args.use_4bit}")
+    if is_main:
+        print(f"GPU: {torch.cuda.get_device_name(local_rank)} x{world_size} | dtype={compute_dtype} | 4-bit={args.use_4bit}", flush=True)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_dir, padding_side="left", truncation_side="left")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
     train_ds = load_bcb_train_dataset(args.train_file)
-    print(f"Loaded {len(train_ds)} Goldilocks training tasks from {args.train_file}")
+    if is_main:
+        print(f"Loaded {len(train_ds)} Goldilocks training tasks from {args.train_file}", flush=True)
 
     bnb_config = None
     model_init_kwargs: dict[str, Any] = {"low_cpu_mem_usage": True}
@@ -171,11 +186,13 @@ def main() -> None:
         callbacks=[JsonlMetricsCallback(metrics_path)],
     )
 
-    print(
-        f"\nStarting BCB GRPO ({'SMOKE 2 steps' if args.smoke else f'{args.epochs} epochs'}) | "
-        f"loss={args.loss_type} | reward={args.reward_mode} | G={args.num_generations} | mu={args.num_iterations} | lr={args.lr} | beta={args.beta}",
-        flush=True,
-    )
+    if is_main:
+        print(
+            f"\nStarting BCB GRPO ({'SMOKE 2 steps' if args.smoke else f'{args.epochs} epochs'}) | "
+            f"world_size={world_size} | loss={args.loss_type} | reward={args.reward_mode} | "
+            f"G={args.num_generations} | mu={args.num_iterations} | lr={args.lr} | beta={args.beta}",
+            flush=True,
+        )
     t0 = time.monotonic()
     resume_ckpt: bool | str | None = args.resume_from_checkpoint
     if isinstance(resume_ckpt, str) and resume_ckpt.lower() in ("true", "1", "latest"):
@@ -185,12 +202,12 @@ def main() -> None:
 
     final_adapter_dir = os.path.join(run_dir, "final_adapter")
     trainer.save_model(final_adapter_dir)
-    tokenizer.save_pretrained(final_adapter_dir)
-
-    peak_vram = torch.cuda.max_memory_allocated(0) / (1024**3)
-    print(f"\nFinished in {elapsed:.1f}s | Peak VRAM: {peak_vram:.2f} GiB")
-    print(f"Saved final LoRA adapter to: {final_adapter_dir}")
-    print(f"Metrics log written to     : {metrics_path}")
+    if trainer.is_world_process_zero():
+        tokenizer.save_pretrained(final_adapter_dir)
+        peak_vram = torch.cuda.max_memory_allocated(local_rank) / (1024**3)
+        print(f"\nFinished in {elapsed:.1f}s | Peak VRAM/GPU: {peak_vram:.2f} GiB", flush=True)
+        print(f"Saved final LoRA adapter to: {final_adapter_dir}", flush=True)
+        print(f"Metrics log written to     : {metrics_path}", flush=True)
 
 
 if __name__ == "__main__":
