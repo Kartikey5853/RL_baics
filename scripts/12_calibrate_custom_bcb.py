@@ -20,7 +20,6 @@ from collections import Counter
 
 import torch
 from datasets import load_dataset
-from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -207,19 +206,22 @@ def main() -> None:
 
     eval_sets, eval_grams = load_eval_fingerprints()
     model, tokenizer = load_model(args.model_dir, use_4bit=args.use_4bit)
+    print(f"[Shard {args.shard}] Ready — evaluating {len(my_tasks)} tasks...", flush=True)
 
     vp, cp = shard_paths(args.out_dir, args.tag, args.shard)
     stats = Counter()
     t0 = time.monotonic()
 
     with open(vp, "w", encoding="utf-8") as v_fh, open(cp, "w", encoding="utf-8") as c_fh:
-        for task_idx, task in enumerate(tqdm(my_tasks, desc=f"Calibrate s{args.shard}"), start=1):
+        for task_idx, task in enumerate(my_tasks, start=1):
             tid = task["task_id"]
             stripped = strip_prompt_boilerplate(task["instruct_prompt"])
             contam = is_prompt_contaminated(stripped, eval_sets, eval_grams)
             if contam:
                 stats[f"dropped_{contam}"] += 1
                 c_fh.write(json.dumps({"task_id": tid, "status": f"dropped_{contam}"}) + "\n")
+                c_fh.flush()
+                print(f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({tid}) -> dropped_{contam}", flush=True)
                 continue
 
             q = verify_task_quality(
@@ -233,6 +235,8 @@ def main() -> None:
             if not q.ok:
                 stats[f"dropped_{q.reason}"] += 1
                 c_fh.write(json.dumps({"task_id": tid, "status": f"dropped_{q.reason}", "error": q.error_msg}) + "\n")
+                c_fh.flush()
+                print(f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({tid}) -> dropped_{q.reason}", flush=True)
                 continue
 
             msgs = [{"role": "user", "content": build_instruct_chat_prompt(task["instruct_prompt"])}]
@@ -280,11 +284,10 @@ def main() -> None:
             c_fh.write(json.dumps({"task_id": tid, "status": bucket, "passes": passes, "k": args.k}) + "\n")
             v_fh.flush()
             c_fh.flush()
-            if task_idx % 5 == 0 or task_idx == len(my_tasks):
-                print(
-                    f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({time.monotonic() - t0:.0f}s) | {dict(stats)}",
-                    flush=True,
-                )
+            print(
+                f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({tid}) -> {bucket} ({passes}/{args.k}) | {time.monotonic() - t0:.0f}s",
+                flush=True,
+            )
 
     print(f"[Shard {args.shard}] Done in {time.monotonic() - t0:.1f}s | stats={dict(stats)}", flush=True)
     if args.num_shards == 1:
