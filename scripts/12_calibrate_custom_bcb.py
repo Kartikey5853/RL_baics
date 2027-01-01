@@ -16,11 +16,12 @@ import json
 import os
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
 from datasets import load_dataset
+from huggingface_hub import snapshot_download
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -107,17 +108,26 @@ def load_eval_fingerprints() -> tuple[list[set[str]], set[tuple[str, ...]]]:
 
 
 def precache_assets(model_dir: str) -> None:
-    """Download dataset and model weights once before spawning parallel GPU workers."""
-    print(f"Pre-caching BigCodeBench v0.1.4 and {model_dir}...")
+    """Download dataset and model files once before spawning parallel GPU workers."""
+    print(f"Pre-caching BigCodeBench v0.1.4 and {model_dir}...", flush=True)
     load_dataset("bigcode/bigcodebench", split="v0.1.4")
+    if not os.path.isdir(model_dir):
+        snapshot_download(repo_id=model_dir)
     AutoTokenizer.from_pretrained(model_dir)
-    AutoModelForCausalLM.from_pretrained(model_dir, torch_dtype=torch.float16, low_cpu_mem_usage=True)
-    print("Pre-cache complete.")
+    print("Pre-cache complete.", flush=True)
 
 
 def load_model(model_dir: str, use_4bit: bool):
-    compute_dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    if not torch.cuda.is_available():
+        raise SystemExit(
+            f"CUDA GPU not visible inside process (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}). "
+            "Make sure Kaggle Accelerator is set to GPU T4 x2."
+        )
+    torch.cuda.set_device(0)
+    compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, padding_side="left")
+    if tokenizer.padding_side != "left":
+        tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -129,11 +139,11 @@ def load_model(model_dir: str, use_4bit: bool):
             bnb_4bit_compute_dtype=compute_dtype,
         )
         model = AutoModelForCausalLM.from_pretrained(
-            model_dir, quantization_config=bnb_cfg, device_map="auto", low_cpu_mem_usage=True
+            model_dir, quantization_config=bnb_cfg, device_map={"": 0}, low_cpu_mem_usage=True
         )
     else:
         model = AutoModelForCausalLM.from_pretrained(
-            model_dir, torch_dtype=compute_dtype, device_map="auto", low_cpu_mem_usage=True
+            model_dir, torch_dtype=compute_dtype, device_map={"": 0}, low_cpu_mem_usage=True
         )
     model.eval()
     return model, tokenizer
@@ -177,6 +187,13 @@ def merge_shards(out_dir: str, tag: str, num_shards: int) -> None:
     print(f"Verified pool   : {len(verified_all)} -> {pool_path}")
 
 
+def _grade_completion(comp: str, code_prompt: str, entry_point: str, test_code: str, timeout_s: float) -> str:
+    sol, prep, _ = prepare_unittest_solution(comp, code_prompt, entry_point)
+    if prep in ("syntax_error", "missing_entry_point"):
+        return prep
+    return run_unittest_suite(sol, test_code, timeout_s=timeout_s).status
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Curate & calibrate custom BigCodeBench-style RL tasks.")
     parser.add_argument("--input", default=DEFAULT_INPUT)
@@ -185,7 +202,8 @@ def main() -> None:
     parser.add_argument("--model-dir", default=DEFAULT_MODEL)
     parser.add_argument("--use-4bit", action="store_true", help="Use 4-bit NF4 instead of fp16")
     parser.add_argument("--k", type=int, default=4, help="Rollouts per task for Goldilocks calibration")
-    parser.add_argument("--eval-workers", type=int, default=2, help="Parallel subprocesses per shard for k rollouts")
+    parser.add_argument("--gen-batch-size", type=int, default=2, help="Prompts to generate in parallel per GPU step")
+    parser.add_argument("--eval-workers", type=int, default=2, help="Parallel CPU subprocesses overlapping GPU gen")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--timeout", type=float, default=12.0)
     parser.add_argument("--shard", type=int, default=0)
@@ -204,18 +222,101 @@ def main() -> None:
 
     tasks = load_multi_json(args.input)
     my_tasks = [t for idx, t in enumerate(tasks) if idx % args.num_shards == args.shard]
-    print(f"[Shard {args.shard}/{args.num_shards}] Running {len(my_tasks)}/{len(tasks)} tasks from {args.input}")
+    print(f"[Shard {args.shard}/{args.num_shards}] Running {len(my_tasks)}/{len(tasks)} tasks from {args.input}", flush=True)
 
     eval_sets, eval_grams = load_eval_fingerprints()
     model, tokenizer = load_model(args.model_dir, use_4bit=args.use_4bit)
-    print(f"[Shard {args.shard}] Ready — evaluating {len(my_tasks)} tasks...", flush=True)
+    gpu_name = torch.cuda.get_device_name(0)
+    print(
+        f"[Shard {args.shard}] CUDA GPU ready: {gpu_name} (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}) "
+        f"| batch={args.gen_batch_size} | k={args.k}",
+        flush=True,
+    )
 
     vp, cp = shard_paths(args.out_dir, args.tag, args.shard)
     stats = Counter()
     t0 = time.monotonic()
+    gen_bs = max(1, args.gen_batch_size)
+    max_pending = max(2, gen_bs * 2)
 
-    with open(vp, "w", encoding="utf-8") as v_fh, open(cp, "w", encoding="utf-8") as c_fh:
+    with (
+        open(vp, "w", encoding="utf-8") as v_fh,
+        open(cp, "w", encoding="utf-8") as c_fh,
+        ThreadPoolExecutor(max_workers=max(1, args.eval_workers)) as pool,
+    ):
+        pending: deque[tuple[int, dict, list[dict], list]] = deque()
+        ready_for_gpu: list[tuple[int, dict, list[dict], str]] = []
+
+        def _flush_one(wait: bool) -> bool:
+            if not pending:
+                return False
+            task_idx, task, msgs, futs = pending[0]
+            if not wait and not all(f.done() for f in futs):
+                return False
+            pending.popleft()
+            tid = task["task_id"]
+            rollout_statuses = [f.result() for f in futs]
+            passes = sum(1 for st in rollout_statuses if st == "passed")
+            bucket = "too_hard" if passes == 0 else ("too_easy" if passes == args.k else "goldilocks")
+            stats[bucket] += 1
+            out_row = {
+                **task,
+                "prompt": msgs,
+                "passes": passes,
+                "k": args.k,
+                "baseline_pass_rate": round(passes / args.k, 4),
+                "bucket": bucket,
+                "rollout_statuses": rollout_statuses,
+            }
+            v_fh.write(json.dumps(out_row) + "\n")
+            c_fh.write(json.dumps({"task_id": tid, "status": bucket, "passes": passes, "k": args.k}) + "\n")
+            v_fh.flush()
+            c_fh.flush()
+            print(
+                f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({tid}) -> {bucket} ({passes}/{args.k}) | {time.monotonic() - t0:.0f}s",
+                flush=True,
+            )
+            return True
+
+        def _run_gpu_batch(batch_items: list[tuple[int, dict, list[dict], str]]) -> None:
+            while len(pending) >= max_pending:
+                _flush_one(wait=True)
+            prompt_strs = [item[3] for item in batch_items]
+            inputs = tokenizer(prompt_strs, return_tensors="pt", padding=True).to(model.device)
+            prompt_len = inputs["input_ids"].shape[1]
+            with torch.no_grad():
+                outs = model.generate(
+                    **inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    do_sample=True,
+                    temperature=0.8,
+                    top_p=0.95,
+                    num_return_sequences=args.k,
+                    pad_token_id=tokenizer.pad_token_id,
+                    eos_token_id=tokenizer.eos_token_id,
+                )
+            for b_idx, (task_idx, task, msgs, _) in enumerate(batch_items):
+                start = b_idx * args.k
+                seqs = outs[start : start + args.k]
+                comps = [tokenizer.decode(seq[prompt_len:], skip_special_tokens=True) for seq in seqs]
+                futs = [
+                    pool.submit(
+                        _grade_completion,
+                        comp,
+                        task["code_prompt"],
+                        task["entry_point"],
+                        task["test"],
+                        args.timeout,
+                    )
+                    for comp in comps
+                ]
+                pending.append((task_idx, task, msgs, futs))
+            while _flush_one(wait=False):
+                pass
+
         for task_idx, task in enumerate(my_tasks, start=1):
+            while _flush_one(wait=False):
+                pass
             tid = task["task_id"]
             stripped = strip_prompt_boilerplate(task["instruct_prompt"])
             contam = is_prompt_contaminated(stripped, eval_sets, eval_grams)
@@ -243,54 +344,15 @@ def main() -> None:
 
             msgs = [{"role": "user", "content": build_instruct_chat_prompt(task["instruct_prompt"])}]
             prompt_str = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-            inputs = tokenizer(prompt_str, return_tensors="pt").to(model.device)
-            prompt_len = inputs["input_ids"].shape[1]
+            ready_for_gpu.append((task_idx, task, msgs, prompt_str))
+            if len(ready_for_gpu) >= gen_bs:
+                _run_gpu_batch(ready_for_gpu)
+                ready_for_gpu = []
 
-            with torch.no_grad():
-                outs = model.generate(
-                    **inputs,
-                    max_new_tokens=args.max_new_tokens,
-                    do_sample=True,
-                    temperature=0.8,
-                    top_p=0.95,
-                    num_return_sequences=args.k,
-                    pad_token_id=tokenizer.pad_token_id,
-                    eos_token_id=tokenizer.eos_token_id,
-                )
-
-            def _grade_seq(seq) -> str:
-                comp = tokenizer.decode(seq[prompt_len:], skip_special_tokens=True)
-                sol, prep, _ = prepare_unittest_solution(comp, task["code_prompt"], task["entry_point"])
-                if prep in ("syntax_error", "missing_entry_point"):
-                    return prep
-                return run_unittest_suite(sol, task["test"], timeout_s=args.timeout).status
-
-            if args.eval_workers > 1 and len(outs) > 1:
-                with ThreadPoolExecutor(max_workers=min(args.eval_workers, len(outs))) as pool:
-                    rollout_statuses = list(pool.map(_grade_seq, outs))
-            else:
-                rollout_statuses = [_grade_seq(seq) for seq in outs]
-            passes = sum(1 for st in rollout_statuses if st == "passed")
-
-            bucket = "too_hard" if passes == 0 else ("too_easy" if passes == args.k else "goldilocks")
-            stats[bucket] += 1
-            out_row = {
-                **task,
-                "prompt": msgs,
-                "passes": passes,
-                "k": args.k,
-                "baseline_pass_rate": round(passes / args.k, 4),
-                "bucket": bucket,
-                "rollout_statuses": rollout_statuses,
-            }
-            v_fh.write(json.dumps(out_row) + "\n")
-            c_fh.write(json.dumps({"task_id": tid, "status": bucket, "passes": passes, "k": args.k}) + "\n")
-            v_fh.flush()
-            c_fh.flush()
-            print(
-                f"[Shard {args.shard}] {task_idx}/{len(my_tasks)} ({tid}) -> {bucket} ({passes}/{args.k}) | {time.monotonic() - t0:.0f}s",
-                flush=True,
-            )
+        if ready_for_gpu:
+            _run_gpu_batch(ready_for_gpu)
+        while pending:
+            _flush_one(wait=True)
 
     print(f"[Shard {args.shard}] Done in {time.monotonic() - t0:.1f}s | stats={dict(stats)}", flush=True)
     if args.num_shards == 1:

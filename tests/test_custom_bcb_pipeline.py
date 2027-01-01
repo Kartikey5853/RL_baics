@@ -158,6 +158,10 @@ class TestCustomBCBPipeline(unittest.TestCase):
             "12_calibrate_custom_bcb.py",
             "13_train_grpo_bcb.py",
             "K_ROLLOUTS = 8",
+            "--multi_gpu",
+            "CUDA_DEVICE_ORDER",
+            "--gen-batch-size",
+            "--batch-size",
             "--train-file",
             "custom_bcb_goldilocks_train.jsonl",
             "custom_bcb_verified_pool.jsonl",
@@ -203,6 +207,131 @@ class TestCustomBCBPipeline(unittest.TestCase):
         ev.summarize_and_merge(self.tmpdir, "base", 2, ids_file)
         rep = os.path.join(self.tmpdir, "base_bigcodebench_report.jsonl")
         self.assertEqual(sum(1 for _ in open(rep)), 2)
+
+    def test_batched_async_calibration_and_eval_pipelines(self) -> None:
+        from unittest.mock import patch
+        import torch
+
+        class _Enc(dict):
+            def to(self, _dev):
+                return self
+
+        class _FakeTokenizer:
+            padding_side = "left"
+            pad_token = "<pad>"
+            pad_token_id = 0
+            eos_token = "<eos>"
+            eos_token_id = 2
+
+            def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=True):
+                return msgs[0]["content"]
+
+            def __call__(self, prompts, return_tensors="pt", padding=True):
+                return _Enc({"input_ids": torch.ones((len(prompts), 3), dtype=torch.long)})
+
+            def decode(self, token_ids, skip_special_tokens=True):
+                body = "    return x * 2" if int(token_ids[0].item()) == 9 else "    return x + 1"
+                return f"```python\ndef task_func(x):\n{body}\n```"
+
+        class _FakeCalibModel:
+            device = "cpu"
+
+            def generate(self, **kwargs):
+                bs = kwargs["input_ids"].shape[0]
+                k = kwargs["num_return_sequences"]
+                rows = []
+                for b in range(bs):
+                    for j in range(k):
+                        tok = 9 if (b + j) % 2 == 0 else 8
+                        rows.append([1, 1, 1, tok, 2])
+                return torch.tensor(rows, dtype=torch.long)
+
+        sample_tasks = [
+            {
+                "task_id": f"Batched/{i}",
+                "libs": ["math"],
+                "entry_point": "task_func",
+                "instruct_prompt": f"Multiply input x by 2 (variant {i}).",
+                "code_prompt": "def task_func(x):",
+                "canonical_solution": "    return x * 2",
+                "test": (
+                    "import unittest\n"
+                    "class TestCases(unittest.TestCase):\n"
+                    "    def test_a(self): self.assertEqual(task_func(3), 6)\n"
+                    "    def test_b(self): self.assertEqual(task_func(0), 0)\n"
+                ),
+            }
+            for i in range(3)
+        ]
+        raw_in = os.path.join(self.tmpdir, "raw.json")
+        json.dump(sample_tasks, open(raw_in, "w"))
+
+        with (
+            patch.object(calib, "load_eval_fingerprints", return_value=([], set())),
+            patch.object(calib, "load_model", return_value=(_FakeCalibModel(), _FakeTokenizer())),
+            patch("torch.cuda.get_device_name", return_value="Mock T4"),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "12_calibrate_custom_bcb.py",
+                    "--input", raw_in,
+                    "--out-dir", self.tmpdir,
+                    "--tag", "bat",
+                    "--k", "2",
+                    "--gen-batch-size", "2",
+                    "--eval-workers", "2",
+                ],
+            ),
+        ):
+            calib.main()
+
+        gold_rows = [json.loads(ln) for ln in open(os.path.join(self.tmpdir, "bat_goldilocks_train.jsonl"))]
+        self.assertEqual(len(gold_rows), 3)
+        self.assertEqual([r["passes"] for r in gold_rows], [1, 1, 1])
+
+        eval_path = os.path.join(ROOT_DIR, "scripts", "14_eval_bcb_parallel.py")
+        spec = importlib.util.spec_from_file_location("eval_bcb_par2", eval_path)
+        ev = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ev)
+
+        class _FakeEvalModel:
+            device = "cpu"
+            def eval(self): return self
+            def generate(self, **kwargs):
+                bs = kwargs["input_ids"].shape[0]
+                return torch.tensor([[1, 1, 1, 9 if b % 2 == 0 else 8, 2] for b in range(bs)], dtype=torch.long)
+
+        ids_p = os.path.join(self.tmpdir, "ev_ids.json")
+        json.dump([t["task_id"] for t in sample_tasks], open(ids_p, "w"))
+        fake_ds = [{**t, "libs": str(t["libs"])} for t in sample_tasks]
+
+        with (
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.set_device", return_value=None),
+            patch("torch.cuda.get_device_capability", return_value=(7, 5)),
+            patch("torch.cuda.get_device_name", return_value="Mock T4"),
+            patch.object(ev, "load_dataset", return_value=fake_ds),
+            patch.object(ev.AutoTokenizer, "from_pretrained", return_value=_FakeTokenizer()),
+            patch.object(ev.AutoModelForCausalLM, "from_pretrained", return_value=_FakeEvalModel()),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "14_eval_bcb_parallel.py",
+                    "--ids-file", ids_p,
+                    "--out-dir", self.tmpdir,
+                    "--tag", "evbat",
+                    "--batch-size", "2",
+                    "--eval-workers", "2",
+                ],
+            ),
+        ):
+            ev.main()
+
+        ev_rows = [json.loads(ln) for ln in open(os.path.join(self.tmpdir, "evbat_bigcodebench_report.jsonl"))]
+        self.assertEqual([r["passed"] for r in ev_rows], [True, False, True])
+        self.assertEqual([r["gen_tokens"] for r in ev_rows], [2, 2, 2])
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from typing import Any
 
 import torch
 from datasets import load_dataset
+from huggingface_hub import snapshot_download
 from peft import LoraConfig
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainerCallback
 from trl import GRPOConfig, GRPOTrainer
@@ -88,9 +89,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.precache:
+        if not os.path.isdir(args.model_dir):
+            snapshot_download(repo_id=args.model_dir)
         AutoTokenizer.from_pretrained(args.model_dir)
-        AutoModelForCausalLM.from_pretrained(args.model_dir, torch_dtype=torch.float16, low_cpu_mem_usage=True)
-        print(f"Pre-cached {args.model_dir}")
+        print(f"Pre-cached {args.model_dir}", flush=True)
         return
 
     if not torch.cuda.is_available():

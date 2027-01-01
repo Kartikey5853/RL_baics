@@ -16,11 +16,12 @@ import json
 import os
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
 from datasets import load_dataset
+from huggingface_hub import snapshot_download
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -94,8 +95,9 @@ def prepare_verified_ids(
             json.dump(verified_ids, fh, indent=2)
         print(f"Verified {len(verified_ids)} tasks in {time.monotonic()-t0:.1f}s | skipped={dict(skipped)}")
 
+    if not os.path.isdir(model_dir):
+        snapshot_download(repo_id=model_dir)
     AutoTokenizer.from_pretrained(model_dir)
-    AutoModelForCausalLM.from_pretrained(model_dir, torch_dtype=torch.float16, low_cpu_mem_usage=True)
     print(f"Pre-cached {model_dir}", flush=True)
 
 
@@ -180,6 +182,33 @@ def summarize_and_merge(
     print(f"Saved report -> {report_path}")
 
 
+def _grade_eval_completion(
+    comp: str,
+    task: dict,
+    hit_limit: bool,
+    n_tok: int,
+    timeout_s: float,
+) -> dict:
+    sol, prep, _ = prepare_unittest_solution(comp, task["code_prompt"], task["entry_point"])
+    if prep in ("syntax_error", "missing_entry_point"):
+        status, err = ("truncated_at_max_tokens" if hit_limit else prep), prep
+    else:
+        res = run_unittest_suite(sol, task["test"], timeout_s=timeout_s)
+        status, err = res.status, (res.error_msg or "")
+    ok = status == "passed"
+    return {
+        "task_id": task["task_id"],
+        "libs": task["libs"],
+        "passed": ok,
+        "status": status,
+        "prep_status": prep,
+        "hit_token_limit": hit_limit,
+        "gen_tokens": n_tok,
+        "error": err,
+        "solution": sol,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="2-GPU parallel BigCodeBench-Instruct evaluator.")
     parser.add_argument("--model-dir", default=DEFAULT_MODEL)
@@ -189,6 +218,8 @@ def main() -> None:
     parser.add_argument("--tag", default="baseline_1.5b")
     parser.add_argument("--limit", type=int, default=150)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--batch-size", type=int, default=4, help="Prompts to generate in parallel per GPU step")
+    parser.add_argument("--eval-workers", type=int, default=2, help="Parallel CPU subprocesses overlapping GPU gen")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--timeout", type=float, default=12.0)
     parser.add_argument("--shard", type=int, default=0)
@@ -209,35 +240,82 @@ def main() -> None:
         )
         return
 
+    if not torch.cuda.is_available():
+        raise SystemExit(
+            f"CUDA GPU not visible inside eval process (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}). "
+            "Make sure Kaggle Accelerator is set to GPU T4 x2."
+        )
+    torch.cuda.set_device(0)
+
     wanted = json.load(open(args.ids_file, "r", encoding="utf-8"))
     my_ids = wanted[args.shard :: args.num_shards]
     by_id = {r["task_id"]: r for r in load_dataset("bigcode/bigcodebench", split="v0.1.4")}
     tasks = [by_id[tid] for tid in my_ids if tid in by_id]
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(args.model_dir, padding_side="left")
+    if tokenizer.padding_side != "left":
+        tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
     model = AutoModelForCausalLM.from_pretrained(
-        args.model_dir, torch_dtype=dtype, device_map="auto", low_cpu_mem_usage=True
+        args.model_dir, torch_dtype=dtype, device_map={"": 0}, low_cpu_mem_usage=True
     )
     if args.lora_dir:
         model = PeftModel.from_pretrained(model, args.lora_dir)
     model.eval()
-    print(f"[Shard {args.shard}/{args.num_shards}] Ready — evaluating {len(tasks)} tasks (lora={args.lora_dir})", flush=True)
+    print(
+        f"[Shard {args.shard}/{args.num_shards}] CUDA GPU ready: {torch.cuda.get_device_name(0)} "
+        f"(CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}) | evaluating {len(tasks)} tasks "
+        f"(batch={args.batch_size}, lora={args.lora_dir})",
+        flush=True,
+    )
 
     sp = shard_path(args.out_dir, args.tag, args.shard)
-    passed, t0 = 0, time.monotonic()
-    with open(sp, "w", encoding="utf-8") as fh:
-        for idx, task in enumerate(tasks, start=1):
-            msgs = [{"role": "user", "content": build_instruct_chat_prompt(task["instruct_prompt"])}]
-            prompt_str = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-            inputs = tokenizer(prompt_str, return_tensors="pt").to(model.device)
+    passed, done, t0 = 0, 0, time.monotonic()
+    bs = max(1, args.batch_size)
+    max_pending = max(4, bs * 2)
+
+    with open(sp, "w", encoding="utf-8") as fh, ThreadPoolExecutor(max_workers=max(1, args.eval_workers)) as pool:
+        pending: deque = deque()
+
+        def _drain_one(wait: bool) -> bool:
+            nonlocal passed, done
+            if not pending:
+                return False
+            if not wait and not pending[0].done():
+                return False
+            row = pending.popleft().result()
+            done += 1
+            if row["passed"]:
+                passed += 1
+            fh.write(json.dumps(row) + "\n")
+            fh.flush()
+            if done % 10 == 0 or done == len(tasks):
+                print(
+                    f"[Shard {args.shard}] {done}/{len(tasks)} | passed={passed}/{done} | {time.monotonic()-t0:.0f}s",
+                    flush=True,
+                )
+            return True
+
+        for start in range(0, len(tasks), bs):
+            while len(pending) >= max_pending:
+                _drain_one(wait=True)
+            chunk = tasks[start : start + bs]
+            prompt_strs = [
+                tokenizer.apply_chat_template(
+                    [{"role": "user", "content": build_instruct_chat_prompt(t["instruct_prompt"])}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                for t in chunk
+            ]
+            inputs = tokenizer(prompt_strs, return_tensors="pt", padding=True).to(model.device)
             p_len = inputs["input_ids"].shape[1]
 
             with torch.no_grad():
-                out = model.generate(
+                outs = model.generate(
                     **inputs,
                     max_new_tokens=args.max_new_tokens,
                     do_sample=False,
@@ -245,43 +323,24 @@ def main() -> None:
                     eos_token_id=tokenizer.eos_token_id,
                 )
 
-            gen_ids = out[0][p_len:]
-            n_tok = int(len(gen_ids))
-            hit_limit = n_tok >= args.max_new_tokens
-            comp = tokenizer.decode(gen_ids, skip_special_tokens=True)
-            sol, prep, _ = prepare_unittest_solution(comp, task["code_prompt"], task["entry_point"])
+            for row_idx, task in enumerate(chunk):
+                gen_ids = outs[row_idx][p_len:]
+                eos_hits = (gen_ids == tokenizer.eos_token_id).nonzero(as_tuple=True)[0]
+                if len(eos_hits) > 0:
+                    n_tok = int(eos_hits[0].item()) + 1
+                elif tokenizer.pad_token_id is not None:
+                    n_tok = int((gen_ids != tokenizer.pad_token_id).sum().item())
+                else:
+                    n_tok = int(len(gen_ids))
+                hit_limit = len(eos_hits) == 0 and n_tok >= args.max_new_tokens
+                comp = tokenizer.decode(gen_ids, skip_special_tokens=True)
+                pending.append(pool.submit(_grade_eval_completion, comp, task, hit_limit, n_tok, args.timeout))
 
-            if prep in ("syntax_error", "missing_entry_point"):
-                status, err = ("truncated_at_max_tokens" if hit_limit else prep), prep
-            else:
-                res = run_unittest_suite(sol, task["test"], timeout_s=args.timeout)
-                status, err = res.status, (res.error_msg or "")
+            while _drain_one(wait=False):
+                pass
 
-            ok = status == "passed"
-            if ok:
-                passed += 1
-            fh.write(
-                json.dumps(
-                    {
-                        "task_id": task["task_id"],
-                        "libs": task["libs"],
-                        "passed": ok,
-                        "status": status,
-                        "prep_status": prep,
-                        "hit_token_limit": hit_limit,
-                        "gen_tokens": n_tok,
-                        "error": err,
-                        "solution": sol,
-                    }
-                )
-                + "\n"
-            )
-            fh.flush()
-            if idx % 10 == 0 or idx == len(tasks):
-                print(
-                    f"[Shard {args.shard}] {idx}/{len(tasks)} | passed={passed}/{idx} | {time.monotonic()-t0:.0f}s",
-                    flush=True,
-                )
+        while pending:
+            _drain_one(wait=True)
 
     if args.num_shards == 1:
         summarize_and_merge(
