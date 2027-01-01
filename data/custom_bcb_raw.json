@@ -5710,5 +5710,718 @@
     "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, y):",
     "canonical_solution": "xa, ya = np.asarray(x, dtype=float), np.asarray(y, dtype=float)\nm = np.isfinite(xa) & np.isfinite(ya)\n_, ax = plt.subplots(figsize=(6, 4))\nax.scatter(xa[m], ya[m])\nreturn ax",
     "test": "import unittest\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_scatter(self):\n        ax = task_func([1, 2, 3], [4, 5, 6])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.collections[0].get_offsets()), 3)\n        plt.close(ax.figure)\n\n    def test_nan(self):\n        ax = task_func([1, np.nan, 3], [4, 5, np.nan])\n        self.assertEqual(len(ax.collections[0].get_offsets()), 1)\n        plt.close(ax.figure)\n"
+  },
+  {
+    "task_id": "BinStructV5/1",
+    "libs": [
+      "base64",
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Decode a list of base64-encoded UTF-8 payloads strictly while tolerating missing trailing '=' padding.\nFor each string `item` in `payloads`: strip outer whitespace, append `(-len(s) % 4) * '='` padding if length mod 4 != 0 (unless `len(s) % 4 == 1`, which is invalid), decode with `base64.b64decode(padded, validate=True)`, and decode bytes as UTF-8.\nSkip any non-string or invalid item (catching `binascii.Error`, `ValueError`, `UnicodeDecodeError`).\nReturn `(decoded_list, error_count)`.\nYou should write self-contained code starting with:\n```python\nimport base64\nimport binascii\n\ndef task_func(payloads: list):\n```",
+    "code_prompt": "import base64\nimport binascii\n\ndef task_func(payloads: list):",
+    "canonical_solution": "decoded = []\nerrors = 0\nfor item in payloads:\n    if not isinstance(item, str):\n        errors += 1\n        continue\n    s = item.strip()\n    if not s or (len(s) % 4 == 1):\n        errors += 1\n        continue\n    padded = s + (\"=\" * ((-len(s)) % 4))\n    try:\n        raw = base64.b64decode(padded, validate=True)\n        decoded.append(raw.decode(\"utf-8\"))\n    except (binascii.Error, ValueError, UnicodeDecodeError):\n        errors += 1\nreturn decoded, errors",
+    "test": "import base64\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_unpadded(self):\n        p1 = base64.b64encode(b\"alpha\").decode()\n        p2 = base64.b64encode(b\"beta\").decode().rstrip(\"=\")\n        self.assertEqual(task_func([p1, f\" {p2} \"]), ([\"alpha\", \"beta\"], 0))\n\n    def test_invalid_payloads_caught(self):\n        p_ok = base64.b64encode(b\"ok\").decode()\n        bad_utf8 = base64.b64encode(b\"\\xff\\xfe\").decode()\n        res, errs = task_func([p_ok, \"!!!not_b64!!!\", \"a\", \"\", bad_utf8, 123])\n        self.assertEqual(res, [\"ok\"])\n        self.assertEqual(errs, 5)"
+  },
+  {
+    "task_id": "BinStructV5/2",
+    "libs": [
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse hex-encoded packet strings where the last byte of each packet is an 8-bit XOR checksum of all preceding bytes.\nStrip whitespace and ignore optional `'0x'` or `'0X'` prefix.\nFor each valid packet with at least 2 decoded bytes whose XOR of payload[:-1] equals payload[-1], collect the payload bytes `payload[:-1]` decoded as UTF-8 (reject invalid UTF-8).\nIgnore odd-length hex strings, invalid hex characters (`binascii.Error`/`ValueError`), packets shorter than 2 bytes, checksum mismatches, or `UnicodeDecodeError`.\nReturn `{\"valid_messages\": list[str], \"rejected\": int}`.\nYou should write self-contained code starting with:\n```python\nimport binascii\n\ndef task_func(hex_packets: list[str]):\n```",
+    "code_prompt": "import binascii\n\ndef task_func(hex_packets: list[str]):",
+    "canonical_solution": "valid = []\nrejected = 0\nfor pkt in hex_packets:\n    if not isinstance(pkt, str):\n        rejected += 1\n        continue\n    s = pkt.strip()\n    if s.lower().startswith(\"0x\"):\n        s = s[2:]\n    try:\n        raw = binascii.unhexlify(s)\n    except (binascii.Error, ValueError):\n        rejected += 1\n        continue\n    if len(raw) < 2:\n        rejected += 1\n        continue\n    xor_val = 0\n    for b in raw[:-1]:\n        xor_val ^= b\n    if xor_val != raw[-1]:\n        rejected += 1\n        continue\n    try:\n        valid.append(raw[:-1].decode(\"utf-8\"))\n    except UnicodeDecodeError:\n        rejected += 1\nreturn {\"valid_messages\": valid, \"rejected\": rejected}",
+    "test": "import binascii\nimport unittest\n\ndef _make_pkt(msg: bytes) -> str:\n    x = 0\n    for b in msg:\n        x ^= b\n    return binascii.hexlify(msg + bytes([x])).decode()\n\nclass TestCases(unittest.TestCase):\n    def test_valid_packets(self):\n        res = task_func([\"0x\" + _make_pkt(b\"hi\"), _make_pkt(b\"ok\")])\n        self.assertEqual(res, {\"valid_messages\": [\"hi\", \"ok\"], \"rejected\": 0})\n\n    def test_bad_hex_short_and_checksum(self):\n        good = _make_pkt(b\"ping\")\n        bad_csum = good[:-2] + \"00\"\n        res = task_func([good, bad_csum, \"abc\", \"zz\", \"01\", \"\"])\n        self.assertEqual(res, {\"valid_messages\": [\"ping\"], \"rejected\": 5})"
+  },
+  {
+    "task_id": "BinStructV5/3",
+    "libs": [
+      "hmac",
+      "hashlib",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Verify signed webhook events using HMAC-SHA256 with `hmac.compare_digest`.\nEach event dict has `'payload'` (dict) and `'sig'` (hex string). Canonicalize `'payload'` with `json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')`.\nCompare lowercase HMAC-SHA256 hex digest using `secret.encode('utf-8')`.\nSeparate valid payloads and rejected count (`sig` non-string, missing keys, or digest mismatch).\nReturn `(valid_payloads, invalid_count)`.\nYou should write self-contained code starting with:\n```python\nimport hmac\nimport hashlib\nimport json\n\ndef task_func(events: list[dict], secret: str):\n```",
+    "code_prompt": "import hmac\nimport hashlib\nimport json\n\ndef task_func(events: list[dict], secret: str):",
+    "canonical_solution": "key = secret.encode(\"utf-8\")\nvalid = []\ninvalid = 0\nfor ev in events:\n    if not isinstance(ev, dict) or \"payload\" not in ev or not isinstance(ev[\"payload\"], dict):\n        invalid += 1\n        continue\n    sig = ev.get(\"sig\")\n    if not isinstance(sig, str):\n        invalid += 1\n        continue\n    canonical = json.dumps(ev[\"payload\"], sort_keys=True, separators=(\",\", \":\")).encode(\"utf-8\")\n    expected = hmac.new(key, canonical, hashlib.sha256).hexdigest()\n    if hmac.compare_digest(expected, sig.strip().lower()):\n        valid.append(ev[\"payload\"])\n    else:\n        invalid += 1\nreturn valid, invalid",
+    "test": "import hashlib\nimport hmac\nimport json\nimport unittest\n\ndef _sign(payload: dict, secret: str) -> str:\n    raw = json.dumps(payload, sort_keys=True, separators=(\",\", \":\")).encode()\n    return hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()\n\nclass TestCases(unittest.TestCase):\n    def test_canonical_key_order_independent(self):\n        p = {\"b\": 2, \"a\": 1}\n        sig = _sign(p, \"s3cr3t\").upper()\n        valid, inv = task_func([{\"payload\": {\"a\": 1, \"b\": 2}, \"sig\": f\" {sig} \"}], \"s3cr3t\")\n        self.assertEqual(valid, [{\"a\": 1, \"b\": 2}])\n        self.assertEqual(inv, 0)\n\n    def test_tampered_and_malformed(self):\n        sig = _sign({\"id\": 7}, \"k\")\n        valid, inv = task_func([\n            {\"payload\": {\"id\": 8}, \"sig\": sig},\n            {\"payload\": {\"id\": 7}, \"sig\": None},\n            {\"sig\": sig},\n        ], \"k\")\n        self.assertEqual(valid, [])\n        self.assertEqual(inv, 3)"
+  },
+  {
+    "task_id": "BinStructV5/4",
+    "libs": [
+      "struct",
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Unpack a contiguous `bytes` stream of fixed 14-byte big-endian telemetry frames with layout `'!IHd'` (`device_id: uint32`, `flags: uint16`, `value: float64`).\nRaise `ValueError` if `len(stream) % 14 != 0`.\nAlso keep a record only if `(flags & 0x01) == 1` (active bit set) AND `math.isfinite(value)`.\nRound each kept `value` to 4 decimals and return a list of dicts `{'device_id': int, 'flags': int, 'value': float}` preserving frame order.\nYou should write self-contained code starting with:\n```python\nimport math\nimport struct\n\ndef task_func(stream: bytes):\n```",
+    "code_prompt": "import math\nimport struct\n\ndef task_func(stream: bytes):",
+    "canonical_solution": "frame_fmt = \"!IHd\"\nsize = struct.calcsize(frame_fmt)\nif len(stream) % size != 0:\n    raise ValueError(\"Stream length must be a multiple of 14 bytes\")\nout = []\nfor dev_id, flags, val in struct.iter_unpack(frame_fmt, stream):\n    if (flags & 0x01) and math.isfinite(val):\n        out.append({\"device_id\": dev_id, \"flags\": flags, \"value\": round(val, 4)})\nreturn out",
+    "test": "import struct\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_unpack_and_filter(self):\n        buf = b\"\".join([\n            struct.pack(\"!IHd\", 10, 3, 12.34567),\n            struct.pack(\"!IHd\", 11, 2, 99.0),\n            struct.pack(\"!IHd\", 12, 1, float(\"nan\")),\n            struct.pack(\"!IHd\", 13, 1, -4.5),\n        ])\n        res = task_func(buf)\n        self.assertEqual(res, [\n            {\"device_id\": 10, \"flags\": 3, \"value\": 12.3457},\n            {\"device_id\": 13, \"flags\": 1, \"value\": -4.5},\n        ])\n\n    def test_unaligned_stream_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(b\"\\x00\" * 10)"
+  },
+  {
+    "task_id": "BinStructV5/5",
+    "libs": [
+      "base64",
+      "zlib",
+      "binascii",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Decode each entry in `records`, where each entry is `(expected_crc32_int, b64_zlib_text)`.\nPipeline per entry: base64 decode `b64_zlib_text` -> `zlib.decompress` -> check `zlib.crc32(raw_bytes) & 0xffffffff == expected_crc32_int` -> `json.loads(raw_bytes.decode('utf-8'))`.\nCatch `(binascii.Error, zlib.error, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError)` on corrupted entries.\nReturn `{\"ok\": list_of_decoded_objects, \"failed_indices\": list[int]}`.\nYou should write self-contained code starting with:\n```python\nimport base64\nimport binascii\nimport json\nimport zlib\n\ndef task_func(records: list):\n```",
+    "code_prompt": "import base64\nimport binascii\nimport json\nimport zlib\n\ndef task_func(records: list):",
+    "canonical_solution": "ok = []\nfailed = []\nfor idx, item in enumerate(records):\n    try:\n        expected_crc, token = item\n        comp = base64.b64decode(token, validate=True)\n        raw = zlib.decompress(comp)\n        if (zlib.crc32(raw) & 0xFFFFFFFF) != int(expected_crc):\n            failed.append(idx)\n            continue\n        ok.append(json.loads(raw.decode(\"utf-8\")))\n    except (binascii.Error, zlib.error, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):\n        failed.append(idx)\nreturn {\"ok\": ok, \"failed_indices\": failed}",
+    "test": "import base64\nimport json\nimport unittest\nimport zlib\n\ndef _encode(obj: object) -> tuple[int, str]:\n    raw = json.dumps(obj).encode(\"utf-8\")\n    crc = zlib.crc32(raw) & 0xFFFFFFFF\n    return crc, base64.b64encode(zlib.compress(raw)).decode()\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_corrupted(self):\n        crc1, tok1 = _encode({\"x\": 42})\n        crc2, tok2 = _encode([1, 2])\n        res = task_func([\n            (crc1, tok1),\n            (crc2 ^ 1, tok2),\n            (0, \"not_base64!\"),\n            (crc1, base64.b64encode(b\"not_zlib\").decode()),\n        ])\n        self.assertEqual(res, {\"ok\": [{\"x\": 42}], \"failed_indices\": [1, 2, 3]})\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {\"ok\": [], \"failed_indices\": []})"
+  },
+  {
+    "task_id": "BinStructV5/6",
+    "libs": [
+      "base64",
+      "binascii",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse JWT-formatted strings `'header.payload.signature'` (3 dot-separated parts) WITHOUT checking signature, and filter non-expired tokens.\nDecode the middle `payload` segment using URL-safe base64 (`base64.urlsafe_b64decode`) after adding missing `'='` padding (`(-len(seg) % 4) * '='`).\nKeep tokens whose decoded JSON dict has `'sub'` (non-empty str) and numeric `'exp'` with `exp > now_ts`.\nReturn a sorted list of unique valid `'sub'` strings; ignore malformed/expired tokens cleanly.\nYou should write self-contained code starting with:\n```python\nimport base64\nimport binascii\nimport json\n\ndef task_func(tokens: list[str], now_ts: float):\n```",
+    "code_prompt": "import base64\nimport binascii\nimport json\n\ndef task_func(tokens: list[str], now_ts: float):",
+    "canonical_solution": "subs = set()\nfor tok in tokens:\n    if not isinstance(tok, str):\n        continue\n    parts = tok.split(\".\")\n    if len(parts) != 3 or not parts[1]:\n        continue\n    seg = parts[1]\n    if len(seg) % 4 == 1:\n        continue\n    padded = seg + (\"=\" * ((-len(seg)) % 4))\n    try:\n        data = json.loads(base64.urlsafe_b64decode(padded.encode(\"ascii\")).decode(\"utf-8\"))\n    except (binascii.Error, ValueError, UnicodeDecodeError, json.JSONDecodeError):\n        continue\n    if not isinstance(data, dict):\n        continue\n    sub = data.get(\"sub\")\n    exp = data.get(\"exp\")\n    if isinstance(sub, str) and sub and isinstance(exp, (int, float)) and not isinstance(exp, bool):\n        if exp > now_ts:\n            subs.add(sub)\nreturn sorted(subs)",
+    "test": "import base64\nimport json\nimport unittest\n\ndef _make_tok(payload: dict) -> str:\n    h = base64.urlsafe_b64encode(b'{\"alg\":\"HS256\"}').decode().rstrip(\"=\")\n    p = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip(\"=\")\n    return f\"{h}.{p}.sig\"\n\nclass TestCases(unittest.TestCase):\n    def test_valid_and_expired(self):\n        t1 = _make_tok({\"sub\": \"u2\", \"exp\": 200})\n        t2 = _make_tok({\"sub\": \"u1\", \"exp\": 150})\n        t_exp = _make_tok({\"sub\": \"old\", \"exp\": 100})\n        self.assertEqual(task_func([t1, t2, t1, t_exp], now_ts=100), [\"u1\", \"u2\"])\n\n    def test_malformed(self):\n        self.assertEqual(task_func([\"bad.tok\", \"a..c\", \"a.!!!.c\"], now_ts=0), [])"
+  },
+  {
+    "task_id": "BinStructV5/7",
+    "libs": [
+      "hashlib",
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Deduplicate chunks using SHA-256 hex digests while normalizing text (`str` -> UTF-8 bytes) and raw `bytes`.\nReject non-`str`/`bytes` items cleanly in `skipped`.\nReturn `(unique_records, duplicates_removed, skipped)` where `unique_records` preserves first-seen order as dicts `{\"digest\": sha256_hex, \"size\": byte_len, \"crc32\": crc32_hex_8chars}`.\nFormat `'crc32'` as zero-padded 8-char lowercase hex (`f\"{binascii.crc32(raw) & 0xffffffff:08x}\"`).\nYou should write self-contained code starting with:\n```python\nimport binascii\nimport hashlib\n\ndef task_func(chunks: list):\n```",
+    "code_prompt": "import binascii\nimport hashlib\n\ndef task_func(chunks: list):",
+    "canonical_solution": "seen = set()\nunique = []\ndups = 0\nskipped = 0\nfor item in chunks:\n    if isinstance(item, bytes):\n        raw = item\n    elif isinstance(item, str):\n        raw = item.encode(\"utf-8\")\n    else:\n        skipped += 1\n        continue\n    digest = hashlib.sha256(raw).hexdigest()\n    if digest in seen:\n        dups += 1\n        continue\n    seen.add(digest)\n    crc = f\"{binascii.crc32(raw) & 0xFFFFFFFF:08x}\"\n    unique.append({\"digest\": digest, \"size\": len(raw), \"crc32\": crc})\nreturn unique, dups, skipped",
+    "test": "import hashlib\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_str_and_bytes_dedup(self):\n        recs, dups, skipped = task_func([\"hello\", b\"hello\", \"world\", 99])\n        self.assertEqual(len(recs), 2)\n        self.assertEqual(dups, 1)\n        self.assertEqual(skipped, 1)\n        self.assertEqual(recs[0][\"digest\"], hashlib.sha256(b\"hello\").hexdigest())\n        self.assertEqual(len(recs[0][\"crc32\"]), 8)\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), ([], 0, 0))"
+  },
+  {
+    "task_id": "BinStructV5/8",
+    "libs": [
+      "struct"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Decode length-prefixed TLV frames from `data: bytes`. Each frame starts with `'!BH'` (`tag: uint8`, `length: uint16`) followed by `length` UTF-8 bytes.\nStop and raise `ValueError` if a header is truncated (`remaining < 3`), a payload is truncated (`remaining < 3 + length`), or a payload fails UTF-8 decoding.\nReturn a dict mapping integer `tag` -> list of decoded payload strings in order of appearance.\nYou should write self-contained code starting with:\n```python\nimport struct\n\ndef task_func(data: bytes):\n```",
+    "code_prompt": "import struct\n\ndef task_func(data: bytes):",
+    "canonical_solution": "out = {}\npos = 0\nn = len(data)\nwhile pos < n:\n    if pos + 3 > n:\n        raise ValueError(\"Truncated TLV header\")\n    tag, length = struct.unpack(\"!BH\", data[pos:pos + 3])\n    pos += 3\n    if pos + length > n:\n        raise ValueError(\"Truncated TLV payload\")\n    try:\n        text = data[pos:pos + length].decode(\"utf-8\")\n    except UnicodeDecodeError as exc:\n        raise ValueError(\"Invalid UTF-8 payload\") from exc\n    pos += length\n    out.setdefault(tag, []).append(text)\nreturn out",
+    "test": "import struct\nimport unittest\n\ndef _tlv(tag: int, msg: bytes) -> bytes:\n    return struct.pack(\"!BH\", tag, len(msg)) + msg\n\nclass TestCases(unittest.TestCase):\n    def test_parse_tlv_stream(self):\n        buf = _tlv(1, b\"alpha\") + _tlv(2, b\"beta\") + _tlv(1, b\"gamma\")\n        self.assertEqual(task_func(buf), {1: [\"alpha\", \"gamma\"], 2: [\"beta\"]})\n\n    def test_truncated_raises(self):\n        bad = struct.pack(\"!BH\", 1, 10) + b\"short\"\n        with self.assertRaises(ValueError):\n            task_func(bad)\n        with self.assertRaises(ValueError):\n            task_func(b\"\\x01\\x00\")"
+  },
+  {
+    "task_id": "BinStructV5/9",
+    "libs": [
+      "base64",
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Convert lowercase/whitespace-padded hex strings into canonical unpadded uppercase base32 tokens, and verify optional prefix filter.\nFor each string `s`: strip whitespace, lowercase, remove optional `'0x'`, decode via `binascii.unhexlify`, re-encode via `base64.b32encode(raw).decode('ascii').rstrip('=')`.\nIf a token is empty after decoding (`b''`) or fails `binascii.Error`/`ValueError`, mark `\"INVALID\"` in its slot so output length matches input length.\nYou should write self-contained code starting with:\n```python\nimport base64\nimport binascii\n\ndef task_func(hex_strings: list[str]):\n```",
+    "code_prompt": "import base64\nimport binascii\n\ndef task_func(hex_strings: list[str]):",
+    "canonical_solution": "out = []\nfor item in hex_strings:\n    if not isinstance(item, str):\n        out.append(\"INVALID\")\n        continue\n    s = item.strip()\n    if s.lower().startswith(\"0x\"):\n        s = s[2:]\n    if not s:\n        out.append(\"INVALID\")\n        continue\n    try:\n        raw = binascii.unhexlify(s)\n    except (binascii.Error, ValueError):\n        out.append(\"INVALID\")\n        continue\n    if not raw:\n        out.append(\"INVALID\")\n        continue\n    b32 = base64.b32encode(raw).decode(\"ascii\").rstrip(\"=\")\n    out.append(b32)\nreturn out",
+    "test": "import base64\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_hex_to_unpadded_b32(self):\n        h = b\"foo\".hex()\n        self.assertEqual(task_func([f\" 0x{h} \"]), [base64.b32encode(b\"foo\").decode().rstrip(\"=\")])\n\n    def test_invalid_preserves_length(self):\n        self.assertEqual(task_func([\"\", \"abc\", \"0xzz\", \"61\"]), [\"INVALID\", \"INVALID\", \"INVALID\", \"ME\"])"
+  },
+  {
+    "task_id": "BinStructV5/10",
+    "libs": [
+      "struct",
+      "hashlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Encode integer triples `(tenant_id, user_id, role_code)` using big-endian `struct.pack('!QIH', tenant_id, user_id, role_code)` and compute the first `hex_len` chars of their SHA-256 hex digest.\nValidate `0 <= role_code <= 65535`, `0 <= user_id < 2**32`, `tenant_id >= 0`, and `8 <= hex_len <= 64` (raising `ValueError` if any constraint fails).\nReturn a dict mapping each tuple `(tenant_id, user_id, role_code)` -> fingerprint string, or raise `ValueError` on out-of-range fields.\nYou should write self-contained code starting with:\n```python\nimport hashlib\nimport struct\n\ndef task_func(records: list[tuple[int, int, int]], hex_len: int = 16):\n```",
+    "code_prompt": "import hashlib\nimport struct\n\ndef task_func(records: list[tuple[int, int, int]], hex_len: int = 16):",
+    "canonical_solution": "if not (8 <= hex_len <= 64):\n    raise ValueError(\"hex_len must be between 8 and 64\")\nout = {}\nfor rec in records:\n    t_id, u_id, role = rec\n    if t_id < 0 or u_id < 0 or u_id >= 2**32 or role < 0 or role > 65535:\n        raise ValueError(f\"Out of range record: {rec}\")\n    packed = struct.pack(\"!QIH\", t_id, u_id, role)\n    out[(t_id, u_id, role)] = hashlib.sha256(packed).hexdigest()[:hex_len]\nreturn out",
+    "test": "import hashlib\nimport struct\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_pack_and_digest(self):\n        res = task_func([(1, 42, 7)], hex_len=12)\n        exp = hashlib.sha256(struct.pack(\"!QIH\", 1, 42, 7)).hexdigest()[:12]\n        self.assertEqual(res[(1, 42, 7)], exp)\n\n    def test_overflow_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([(1, 2, 70000)])\n        with self.assertRaises(ValueError):\n            task_func([(1, 2, 3)], hex_len=4)"
+  },
+  {
+    "task_id": "WebUrlV5/1",
+    "libs": [
+      "requests",
+      "collections",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Query a JSON API endpoint via `requests.get(url, timeout=timeout)` returning a user repo payload `{ 'repos': [ {'name': str, 'stars': int, 'language': str|None}, ... ] }`.\nCall `resp.raise_for_status()`. Safely extract `'repos'` using `.get('repos', [])` so missing `'repos'` returns empty aggregates instead of raising `KeyError`.\nIgnore entries without a non-empty `'name'`, coerce missing/None `'stars'` to 0, treat missing/None `'language'` as `'Unknown'`.\nReturn `{'repo_count': int, 'total_stars': int, 'by_language': dict_sorted_by_key}` (if `requests.RequestException` or `ValueError` occurs, raise `RuntimeError`).\nYou should write self-contained code starting with:\n```python\nfrom collections import Counter\nimport requests\n\ndef task_func(url: str, timeout: float = 5.0):\n```",
+    "code_prompt": "from collections import Counter\nimport requests\n\ndef task_func(url: str, timeout: float = 5.0):",
+    "canonical_solution": "try:\n    resp = requests.get(url, timeout=timeout)\n    resp.raise_for_status()\n    data = resp.json()\nexcept (requests.RequestException, ValueError) as exc:\n    raise RuntimeError(f\"Failed fetching API data: {exc}\") from exc\nrepos = data.get(\"repos\") if isinstance(data, dict) else []\nif not isinstance(repos, list):\n    repos = []\nby_lang = Counter()\ntotal_stars = 0\ncount = 0\nfor r in repos:\n    if not isinstance(r, dict) or not r.get(\"name\"):\n        continue\n    count += 1\n    stars = r.get(\"stars\")\n    total_stars += int(stars) if isinstance(stars, (int, float)) and not isinstance(stars, bool) else 0\n    lang = r.get(\"language\") or \"Unknown\"\n    by_lang[str(lang)] += 1\nreturn {\n    \"repo_count\": count,\n    \"total_stars\": total_stars,\n    \"by_language\": dict(sorted(by_lang.items())),\n}",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\nimport requests\n\nclass TestCases(unittest.TestCase):\n    def test_missing_repos_key_and_none_fields(self):\n        m1 = MagicMock()\n        m1.json.return_value = {\"user\": \"alice\"}\n        with patch(\"requests.get\", return_value=m1):\n            self.assertEqual(task_func(\"https://api.example/u\"), {\"repo_count\": 0, \"total_stars\": 0, \"by_language\": {}})\n\n        m2 = MagicMock()\n        m2.json.return_value = {\"repos\": [\n            {\"name\": \"a\", \"stars\": 5, \"language\": None},\n            {\"name\": \"\", \"stars\": 99, \"language\": \"Py\"},\n            {\"name\": \"b\", \"stars\": None, \"language\": \"Go\"},\n        ]}\n        with patch(\"requests.get\", return_value=m2):\n            self.assertEqual(task_func(\"https://api.example/u\"), {\"repo_count\": 2, \"total_stars\": 5, \"by_language\": {\"Go\": 1, \"Unknown\": 1}})\n\n    def test_http_error_wrapped(self):\n        m = MagicMock()\n        m.raise_for_status.side_effect = requests.HTTPError(\"404\")\n        with patch(\"requests.get\", return_value=m):\n            with self.assertRaises(RuntimeError):\n                task_func(\"https://api.example/u\")"
+  },
+  {
+    "task_id": "WebUrlV5/2",
+    "libs": [
+      "urllib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Canonicalize a list of HTTP/HTTPS URLs using `urllib.parse`:\n- Strip whitespace; keep only `http` or `https` schemes with a non-empty netloc.\n- Lowercase scheme and hostname (`netloc`), strip `#fragment`.\n- Parse query params via `parse_qsl(query, keep_blank_values=False)` and drop keys whose lowercase name starts with `'utm_'` or equals `'fbclid'`.\n- Sort remaining `(key, value)` query pairs and rebuild URL via `urlunsplit`; deduplicate preserving first-seen order.\nReturn the list of canonical URLs.\nYou should write self-contained code starting with:\n```python\nfrom urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit\n\ndef task_func(urls: list[str]):\n```",
+    "code_prompt": "from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit\n\ndef task_func(urls: list[str]):",
+    "canonical_solution": "seen = set()\nresult = []\nfor raw in urls:\n    if not isinstance(raw, str):\n        continue\n    parts = urlsplit(raw.strip())\n    scheme = parts.scheme.lower()\n    netloc = parts.netloc.lower()\n    if scheme not in (\"http\", \"https\") or not netloc:\n        continue\n    q = [\n        (k, v)\n        for k, v in parse_qsl(parts.query, keep_blank_values=False)\n        if not k.lower().startswith(\"utm_\") and k.lower() != \"fbclid\"\n    ]\n    q.sort()\n    canon = urlunsplit((scheme, netloc, parts.path or \"/\", urlencode(q, doseq=True), \"\"))\n    if canon not in seen:\n        seen.add(canon)\n        result.append(canon)\nreturn result",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_normalize_and_dedup(self):\n        urls = [\n            \"HTTPS://Example.COM/path?b=2&utm_source=x&a=1#sec\",\n            \"https://example.com/path?a=1&b=2&fbclid=99\",\n            \"ftp://files.example.com/a\",\n        ]\n        self.assertEqual(task_func(urls), [\"https://example.com/path?a=1&b=2\"])\n\n    def test_empty_path_gets_slash(self):\n        self.assertEqual(task_func([\"http://SITE.org\"]), [\"http://site.org/\"])"
+  },
+  {
+    "task_id": "WebUrlV5/3",
+    "libs": [
+      "urllib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Resolve relative or absolute links `links` against `base_url` via `urllib.parse.urljoin`.\nKeep only resolved `http`/`https` links whose lowercase `hostname` matches `base_url`'s hostname (ignoring `None` hostnames, `mailto:`, `javascript:`, whitespace).\nStrip `#fragment` from each kept URL and return a sorted list of unique resolved URLs.\nYou should write self-contained code starting with:\n```python\nfrom urllib.parse import urljoin, urlsplit, urlunsplit\n\ndef task_func(base_url: str, links: list[str]):\n```",
+    "code_prompt": "from urllib.parse import urljoin, urlsplit, urlunsplit\n\ndef task_func(base_url: str, links: list[str]):",
+    "canonical_solution": "base_host = (urlsplit(base_url).hostname or \"\").lower()\nif not base_host:\n    raise ValueError(\"Invalid base_url\")\nkept = set()\nfor href in links:\n    if not isinstance(href, str) or not href.strip():\n        continue\n    resolved = urljoin(base_url, href.strip())\n    p = urlsplit(resolved)\n    if p.scheme.lower() in (\"http\", \"https\") and (p.hostname or \"\").lower() == base_host:\n        kept.add(urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path, p.query, \"\")))\nreturn sorted(kept)",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_relative_and_external_filtering(self):\n        res = task_func(\n            \"https://docs.example.com/v1/guide\",\n            [\"./intro#top\", \"../api\", \"https://other.com/x\", \"mailto:a@b.com\", \"  /v1/intro  \"],\n        )\n        self.assertEqual(res, [\n            \"https://docs.example.com/api\",\n            \"https://docs.example.com/v1/intro\",\n        ])\n\n    def test_bad_base_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"/relative\", [\"a\"])"
+  },
+  {
+    "task_id": "WebUrlV5/4",
+    "libs": [
+      "requests"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fetch paginated items from `start_url` using `requests.get(url, timeout=5.0)` following `data.get('next_url')` up to `max_pages` pages.\nCall `raise_for_status()` on each page. Each page returns a JSON dict containing `'items'` (list of dicts) and optional `'next_url'` (`str` or `None`).\nProtect against cycles: if `next_url` was already visited, stop cleanly.\nCollect each item's `'id'` (skip missing `'id'`), preserving traversal order, and return `{\"ids\": list, \"pages_fetched\": int}`.\nYou should write self-contained code starting with:\n```python\nimport requests\n\ndef task_func(start_url: str, max_pages: int = 5):\n```",
+    "code_prompt": "import requests\n\ndef task_func(start_url: str, max_pages: int = 5):",
+    "canonical_solution": "ids = []\nvisited = set()\nurl = start_url\npages = 0\nwhile url and pages < max_pages and url not in visited:\n    visited.add(url)\n    resp = requests.get(url, timeout=5.0)\n    resp.raise_for_status()\n    body = resp.json()\n    pages += 1\n    if isinstance(body, dict):\n        for item in body.get(\"items\") or []:\n            if isinstance(item, dict) and \"id\" in item and item[\"id\"] is not None:\n                ids.append(item[\"id\"])\n        nxt = body.get(\"next_url\")\n        url = nxt if isinstance(nxt, str) and nxt else None\n    else:\n        break\nreturn {\"ids\": ids, \"pages_fetched\": pages}",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\n\nclass TestCases(unittest.TestCase):\n    def test_pagination_and_cycle_stop(self):\n        p1 = MagicMock(); p1.json.return_value = {\"items\": [{\"id\": 1}, {\"no_id\": 2}], \"next_url\": \"https://ex/p2\"}\n        p2 = MagicMock(); p2.json.return_value = {\"items\": [{\"id\": 2}], \"next_url\": \"https://ex/p1\"}\n        with patch(\"requests.get\", side_effect=[p1, p2]):\n            res = task_func(\"https://ex/p1\", max_pages=10)\n        self.assertEqual(res, {\"ids\": [1, 2], \"pages_fetched\": 2})\n\n    def test_max_pages_cap(self):\n        p = MagicMock(); p.json.return_value = {\"items\": [{\"id\": 9}], \"next_url\": \"https://ex/next\"}\n        with patch(\"requests.get\", return_value=p):\n            res = task_func(\"https://ex/0\", max_pages=1)\n        self.assertEqual(res, {\"ids\": [9], \"pages_fetched\": 1})"
+  },
+  {
+    "task_id": "WebUrlV5/5",
+    "libs": [
+      "ipaddress"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Classify IPv4/IPv6 strings against CIDR allowlist ranges using `ipaddress`.\nParse `cidr_list` via `ipaddress.ip_network(c.strip(), strict=False)` (raise `ValueError` if `cidr_list` has an invalid CIDR).\nFor each candidate string in `ips`: parse with `ipaddress.ip_address(ip.strip())` (invalid strings go into `'invalid'`, sorted lexicographically).\nAmong valid IPs matching ANY allowlist network of the matching IP version (`net.version == addr.version and addr in net`):\nput private IPs (`addr.is_private`) in `'allowed_private'` and public ones (`not addr.is_private`) in `'allowed_public'`; others go in `'blocked'`.\nReturn dict with keys `['allowed_public', 'allowed_private', 'blocked', 'invalid']`, each sorted as unique normalized strings (`str(addr)`).\nYou should write self-contained code starting with:\n```python\nimport ipaddress\n\ndef task_func(ips: list[str], cidr_list: list[str]):\n```",
+    "code_prompt": "import ipaddress\n\ndef task_func(ips: list[str], cidr_list: list[str]):",
+    "canonical_solution": "nets = [ipaddress.ip_network(c.strip(), strict=False) for c in cidr_list]\npub, priv, blocked, invalid = set(), set(), set(), set()\nfor raw in ips:\n    if not isinstance(raw, str):\n        invalid.add(str(raw))\n        continue\n    try:\n        addr = ipaddress.ip_address(raw.strip())\n    except ValueError:\n        invalid.add(raw.strip())\n        continue\n    matched = any(addr.version == net.version and addr in net for net in nets)\n    norm = str(addr)\n    if not matched:\n        blocked.add(norm)\n    elif addr.is_private:\n        priv.add(norm)\n    else:\n        pub.add(norm)\nreturn {\n    \"allowed_public\": sorted(pub),\n    \"allowed_private\": sorted(priv),\n    \"blocked\": sorted(blocked),\n    \"invalid\": sorted(invalid),\n}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_classify_ipv4_and_ipv6(self):\n        res = task_func(\n            [\"10.0.0.5\", \"8.8.8.8\", \"1.1.1.1\", \"2001:db8::1\", \"bad-ip\"],\n            [\"10.0.0.0/8\", \"8.8.8.0/24\"],\n        )\n        self.assertEqual(res, {\n            \"allowed_public\": [\"8.8.8.8\"],\n            \"allowed_private\": [\"10.0.0.5\"],\n            \"blocked\": [\"1.1.1.1\", \"2001:db8::1\"],\n            \"invalid\": [\"bad-ip\"],\n        })\n\n    def test_bad_cidr_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([\"10.0.0.1\"], [\"999.0.0.0/8\"])"
+  },
+  {
+    "task_id": "WebUrlV5/6",
+    "libs": [
+      "requests"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Send a JSON POST payload to `url` with up to `max_attempts` retries on HTTP status codes `{429, 500, 502, 503, 504}` or `requests.RequestException`.\nCompute exponential backoff schedule `[base_delay * (2 ** i) for ...]` WITHOUT sleeping (`return` the recorded wait delays instead of calling `time.sleep`).\nIf an attempt succeeds (`status_code < 400`), immediately stop and return `{'delivered': True, 'attempts': int, 'status_code': int, 'delays': list[float]}`.\nIf a non-retryable 4xx (e.g., 400, 404) occurs, stop immediately without retrying. If all attempts fail, return `{'delivered': False, 'attempts': max_attempts, 'status_code': last_status_or_None, 'delays': list[float]}`.\nYou should write self-contained code starting with:\n```python\nimport requests\n\ndef task_func(url: str, payload: dict, max_attempts: int = 3, base_delay: float = 0.5):\n```",
+    "code_prompt": "import requests\n\ndef task_func(url: str, payload: dict, max_attempts: int = 3, base_delay: float = 0.5):",
+    "canonical_solution": "retryable = {429, 500, 502, 503, 504}\ndelays = []\nlast_status = None\nattempts = 0\nfor idx in range(max_attempts):\n    attempts += 1\n    try:\n        resp = requests.post(url, json=payload, timeout=5.0)\n        last_status = resp.status_code\n        if resp.status_code < 400:\n            return {\"delivered\": True, \"attempts\": attempts, \"status_code\": resp.status_code, \"delays\": delays}\n        if resp.status_code not in retryable:\n            return {\"delivered\": False, \"attempts\": attempts, \"status_code\": resp.status_code, \"delays\": delays}\n    except requests.RequestException:\n        last_status = None\n    if idx + 1 < max_attempts:\n        delays.append(float(base_delay * (2 ** idx)))\nreturn {\"delivered\": False, \"attempts\": attempts, \"status_code\": last_status, \"delays\": delays}",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\nimport requests\n\nclass TestCases(unittest.TestCase):\n    def test_retry_then_succeed(self):\n        r503 = MagicMock(status_code=503)\n        r200 = MagicMock(status_code=200)\n        with patch(\"requests.post\", side_effect=[requests.Timeout(\"t\"), r503, r200]):\n            res = task_func(\"https://hook.test\", {\"a\": 1}, max_attempts=3, base_delay=0.5)\n        self.assertEqual(res, {\"delivered\": True, \"attempts\": 3, \"status_code\": 200, \"delays\": [0.5, 1.0]})\n\n    def test_non_retryable_400_stops(self):\n        r400 = MagicMock(status_code=400)\n        with patch(\"requests.post\", return_value=r400):\n            res = task_func(\"https://hook.test\", {}, max_attempts=4)\n        self.assertEqual(res, {\"delivered\": False, \"attempts\": 1, \"status_code\": 400, \"delays\": []})"
+  },
+  {
+    "task_id": "WebUrlV5/7",
+    "libs": [
+      "urllib",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Analyze search query logs containing raw URLs using `urllib.parse.urlsplit` and `urllib.parse.parse_qs`.\nExtract values for parameter `param_name` (comma-free individual query values) after stripping whitespace and lowercasing; skip empty values.\nCount occurrences of each normalized value across all URLs using `Counter`, and break ties alphabetically.\nReturn a list of `(value, count)` tuples sorted by descending count then ascending value.\nYou should write self-contained code starting with:\n```python\nfrom collections import Counter\nfrom urllib.parse import parse_qs, urlsplit\n\ndef task_func(urls: list[str], param_name: str = \"tag\"):\n```",
+    "code_prompt": "from collections import Counter\nfrom urllib.parse import parse_qs, urlsplit\n\ndef task_func(urls: list[str], param_name: str = \"tag\"):",
+    "canonical_solution": "counts = Counter()\nfor u in urls:\n    if not isinstance(u, str):\n        continue\n    qs = parse_qs(urlsplit(u.strip()).query)\n    for val in qs.get(param_name, []):\n        cleaned = val.strip().lower()\n        if cleaned:\n            counts[cleaned] += 1\nreturn sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_multivalue_and_tiebreak(self):\n        urls = [\n            \"https://s.test/q?tag=ML&tag=Python\",\n            \"https://s.test/q?tag=%20python%20&tag=\",\n            \"https://s.test/q?other=1\",\n        ]\n        self.assertEqual(task_func(urls, \"tag\"), [(\"python\", 2), (\"ml\", 1)])\n\n    def test_tie_alphabetical(self):\n        self.assertEqual(task_func([\"/?tag=b\", \"/?tag=a\"]), [(\"a\", 1), (\"b\", 1)])"
+  },
+  {
+    "task_id": "WebUrlV5/8",
+    "libs": [
+      "requests",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fetch a nested store catalog JSON via `requests.get(url, timeout=5.0)`.\nExpected shape: `{'departments': [{'name': str, 'items': [{'sku': str, 'price': float, 'in_stock': bool}, ...]}, ...]}`.\nSafely handle missing `'departments'` or `'items'` keys using `.get(..., [])` (do NOT raise `KeyError`), and raise `ValueError` if JSON decoding fails (`resp.json()` raises `ValueError`) or top-level isn't a `dict`.\nKeep only items with `in_stock is True`, non-empty `sku`, and finite `price >= 0`.\nReturn a list of dicts `{'department': str, 'sku': str, 'price': float}` sorted by `('department', 'sku')`.\nYou should write self-contained code starting with:\n```python\nimport math\nimport requests\n\ndef task_func(url: str):\n```",
+    "code_prompt": "import math\nimport requests\n\ndef task_func(url: str):",
+    "canonical_solution": "resp = requests.get(url, timeout=5.0)\nresp.raise_for_status()\ndata = resp.json()\nif not isinstance(data, dict):\n    raise ValueError(\"Top-level JSON must be an object\")\nrows = []\nfor dept in data.get(\"departments\") or []:\n    if not isinstance(dept, dict):\n        continue\n    dname = str(dept.get(\"name\") or \"General\")\n    for item in dept.get(\"items\") or []:\n        if not isinstance(item, dict):\n            continue\n        sku = item.get(\"sku\")\n        price = item.get(\"price\")\n        if (\n            item.get(\"in_stock\") is True\n            and isinstance(sku, str) and sku\n            and isinstance(price, (int, float)) and not isinstance(price, bool)\n            and math.isfinite(price) and price >= 0\n        ):\n            rows.append({\"department\": dname, \"sku\": sku, \"price\": float(price)})\nrows.sort(key=lambda r: (r[\"department\"], r[\"sku\"]))\nreturn rows",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\n\nclass TestCases(unittest.TestCase):\n    def test_missing_keys_and_filtering(self):\n        m = MagicMock()\n        m.json.return_value = {\"departments\": [\n            {\"name\": \"Books\", \"items\": [\n                {\"sku\": \"B2\", \"price\": 12, \"in_stock\": True},\n                {\"sku\": \"B1\", \"price\": -5, \"in_stock\": True},\n                {\"sku\": \"B3\", \"price\": 10, \"in_stock\": False},\n            ]},\n            {\"name\": \"Empty\"},\n        ]}\n        with patch(\"requests.get\", return_value=m):\n            self.assertEqual(task_func(\"https://shop.test\"), [{\"department\": \"Books\", \"sku\": \"B2\", \"price\": 12.0}])\n\n    def test_non_dict_json_raises(self):\n        m = MagicMock()\n        m.json.return_value = [1, 2]\n        with patch(\"requests.get\", return_value=m):\n            with self.assertRaises(ValueError):\n                task_func(\"https://shop.test\")"
+  },
+  {
+    "task_id": "WebUrlV5/9",
+    "libs": [
+      "urllib",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a sorted asset manifest DataFrame from `entries: list[dict]` (`{'path': str, 'version': int|str, 'active': bool}`) and `base_url: str`.\nKeep only rows where `active is True` and `path` is non-empty string.\nNormalize URL by joining `base_url.rstrip('/') + '/' + path.lstrip('/')` and attaching query `?v=<version>` via `urllib.parse.urlencode({'v': version})` only when `version` is not `None` and `str(version) != ''`.\nDeduplicate on final `url` keeping the first row.\nReturn a `pandas.DataFrame` with exact columns `['path', 'url']` sorted ascending by `'url'`.\nYou should write self-contained code starting with:\n```python\nfrom urllib.parse import urlencode\nimport pandas as pd\n\ndef task_func(base_url: str, entries: list[dict]):\n```",
+    "code_prompt": "from urllib.parse import urlencode\nimport pandas as pd\n\ndef task_func(base_url: str, entries: list[dict]):",
+    "canonical_solution": "base = base_url.rstrip(\"/\")\nrows = []\nseen = set()\nfor item in entries:\n    if item.get(\"active\") is not True:\n        continue\n    path = item.get(\"path\")\n    if not isinstance(path, str) or not path.strip():\n        continue\n    clean_path = path.strip().lstrip(\"/\")\n    url = f\"{base}/{clean_path}\"\n    ver = item.get(\"version\")\n    if ver is not None and str(ver) != \"\":\n        url = f\"{url}?{urlencode({'v': str(ver)})}\"\n    if url not in seen:\n        seen.add(url)\n        rows.append({\"path\": clean_path, \"url\": url})\ndf = pd.DataFrame(rows, columns=[\"path\", \"url\"])\nif df.empty:\n    return df\nreturn df.sort_values(\"url\").reset_index(drop=True)",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_manifest_urls(self):\n        entries = [\n            {\"path\": \"/js/app.js\", \"version\": 2, \"active\": True},\n            {\"path\": \"js/app.js\", \"version\": 2, \"active\": True},\n            {\"path\": \"css/a.css\", \"version\": None, \"active\": True},\n            {\"path\": \"old.js\", \"version\": 1, \"active\": False},\n        ]\n        df = task_func(\"https://cdn.example.com/\", entries)\n        self.assertEqual(list(df.columns), [\"path\", \"url\"])\n        self.assertEqual(df[\"url\"].tolist(), [\n            \"https://cdn.example.com/css/a.css\",\n            \"https://cdn.example.com/js/app.js?v=2\",\n        ])\n\n    def test_empty(self):\n        df = task_func(\"https://cdn.example.com\", [])\n        self.assertTrue(df.empty)\n        self.assertEqual(list(df.columns), [\"path\", \"url\"])"
+  },
+  {
+    "task_id": "WebUrlV5/10",
+    "libs": [
+      "requests",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Poll a list of health-check URLs via `requests.get(u, timeout=timeout)`.\nGroup responses into `'2xx'`, `'4xx'`, `'5xx'`, `'other'`, or `'error'` (if `requests.RequestException` is raised).\nAlso record any `'x-region'` header (looking up `'x-region'` case-insensitively across `resp.headers` keys, defaulting to `'unknown'`) in `regions` Counter.\nReturn `{'status_counts': dict, 'regions': dict, 'healthy_urls': sorted_list_of_2xx_urls}`.\nYou should write self-contained code starting with:\n```python\nfrom collections import Counter\nimport requests\n\ndef task_func(urls: list[str], timeout: float = 2.0):\n```",
+    "code_prompt": "from collections import Counter\nimport requests\n\ndef task_func(urls: list[str], timeout: float = 2.0):",
+    "canonical_solution": "statuses = Counter()\nregions = Counter()\nhealthy = []\nfor u in urls:\n    try:\n        r = requests.get(u, timeout=timeout)\n    except requests.RequestException:\n        statuses[\"error\"] += 1\n        continue\n    code = r.status_code\n    if 200 <= code < 300:\n        statuses[\"2xx\"] += 1\n        healthy.append(u)\n    elif 400 <= code < 500:\n        statuses[\"4xx\"] += 1\n    elif 500 <= code < 600:\n        statuses[\"5xx\"] += 1\n    else:\n        statuses[\"other\"] += 1\n    hdrs = {str(k).lower(): v for k, v in (r.headers or {}).items()}\n    reg = hdrs.get(\"x-region\") or \"unknown\"\n    regions[str(reg)] += 1\nreturn {\n    \"status_counts\": dict(sorted(statuses.items())),\n    \"regions\": dict(sorted(regions.items())),\n    \"healthy_urls\": sorted(healthy),\n}",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\nimport requests\n\nclass TestCases(unittest.TestCase):\n    def test_health_buckets(self):\n        r_ok = MagicMock(status_code=200, headers={\"x-region\": \"us-east\"})\n        r_500 = MagicMock(status_code=503, headers={})\n        with patch(\"requests.get\", side_effect=[r_ok, r_500, requests.ConnectionError(\"down\")]):\n            res = task_func([\"https://b\", \"https://c\", \"https://a\"])\n        self.assertEqual(res[\"status_counts\"], {\"2xx\": 1, \"5xx\": 1, \"error\": 1})\n        self.assertEqual(res[\"regions\"], {\"unknown\": 1, \"us-east\": 1})\n        self.assertEqual(res[\"healthy_urls\"], [\"https://b\"])\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {\"status_counts\": {}, \"regions\": {}, \"healthy_urls\": []})"
+  },
+  {
+    "task_id": "FsArchV5/1",
+    "libs": [
+      "os",
+      "zipfile",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Safely extract `zip_path` into `dest_dir` while blocking Zip-Slip path traversal (`../` or absolute paths escaping `dest_dir`).\nRaise `FileNotFoundError` if `zip_path` does not exist.\nEnsure `dest_dir` exists (`os.makedirs(..., exist_ok=True)`), skip directory entries, and skip (recording in `'blocked'`) any member whose resolved target path is not inside resolved `dest_dir`.\nDo NOT extract blocked members to disk. Extract safe file members and return `{'extracted': sorted_posix_rel_paths, 'blocked': sorted_raw_member_names}`.\nYou should write self-contained code starting with:\n```python\nimport os\nfrom pathlib import Path\nimport zipfile\n\ndef task_func(zip_path: str, dest_dir: str):\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\nimport zipfile\n\ndef task_func(zip_path: str, dest_dir: str):",
+    "canonical_solution": "if not os.path.isfile(zip_path):\n    raise FileNotFoundError(f\"Zip not found: {zip_path}\")\nos.makedirs(dest_dir, exist_ok=True)\ndest_root = Path(dest_dir).resolve()\nextracted = []\nblocked = []\nwith zipfile.ZipFile(zip_path, \"r\") as zf:\n    for info in zf.infolist():\n        if info.is_dir():\n            continue\n        target = (dest_root / info.filename).resolve()\n        try:\n            rel = target.relative_to(dest_root)\n        except ValueError:\n            blocked.append(info.filename)\n            continue\n        target.parent.mkdir(parents=True, exist_ok=True)\n        with zf.open(info, \"r\") as src, open(target, \"wb\") as dst:\n            dst.write(src.read())\n        extracted.append(rel.as_posix())\nreturn {\"extracted\": sorted(extracted), \"blocked\": sorted(blocked)}",
+    "test": "import os\nimport tempfile\nimport unittest\nimport zipfile\n\nclass TestCases(unittest.TestCase):\n    def test_blocks_zip_slip(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            zp = os.path.join(tmp, \"bundle.zip\")\n            out = os.path.join(tmp, \"out\")\n            with zipfile.ZipFile(zp, \"w\") as zf:\n                zf.writestr(\"sub/good.txt\", \"ok\")\n                zf.writestr(\"../../evil.txt\", \"pwn\")\n            res = task_func(zp, out)\n            self.assertEqual(res, {\"extracted\": [\"sub/good.txt\"], \"blocked\": [\"../../evil.txt\"]})\n            self.assertTrue(os.path.isfile(os.path.join(out, \"sub\", \"good.txt\")))\n            self.assertFalse(os.path.exists(os.path.join(tmp, \"evil.txt\")))\n\n    def test_missing_zip_raises(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            with self.assertRaises(FileNotFoundError):\n                task_func(os.path.join(tmp, \"nope.zip\"), tmp)"
+  },
+  {
+    "task_id": "FsArchV5/2",
+    "libs": [
+      "pathlib",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Recursively scan `root_dir` for regular files matching lowercase extension in `extensions` (e.g. `{'.py', '.txt'}`) with byte size `>= min_bytes`.\nNormalize extensions in `extensions` to start with `'.'` lowercase.\nRaise `FileNotFoundError` if `root_dir` is not an existing directory.\nReturn a list of dicts `{'rel_path': posix_str, 'bytes': int}` sorted ascending by `'rel_path'`.\nYou should write self-contained code starting with:\n```python\nfrom pathlib import Path\n\ndef task_func(root_dir: str, extensions: list[str], min_bytes: int = 0):\n```",
+    "code_prompt": "from pathlib import Path\n\ndef task_func(root_dir: str, extensions: list[str], min_bytes: int = 0):",
+    "canonical_solution": "root = Path(root_dir)\nif not root.is_dir():\n    raise FileNotFoundError(f\"Directory not found: {root_dir}\")\nexts = {\n    (e.lower() if e.startswith(\".\") else f\".{e.lower()}\")\n    for e in extensions\n}\nrows = []\nfor p in root.rglob(\"*\"):\n    if p.is_file() and p.suffix.lower() in exts:\n        sz = p.stat().st_size\n        if sz >= min_bytes:\n            rows.append({\"rel_path\": p.relative_to(root).as_posix(), \"bytes\": sz})\nrows.sort(key=lambda r: r[\"rel_path\"])\nreturn rows",
+    "test": "import tempfile\nimport unittest\nfrom pathlib import Path\n\nclass TestCases(unittest.TestCase):\n    def test_recursive_filter(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            r = Path(tmp)\n            (r / \"a.PY\").write_text(\"12345\")\n            (r / \"sub\").mkdir()\n            (r / \"sub\" / \"b.txt\").write_text(\"12\")\n            (r / \"sub\" / \"c.md\").write_text(\"123456\")\n            res = task_func(tmp, [\"py\", \".TXT\"], min_bytes=3)\n            self.assertEqual(res, [{\"rel_path\": \"a.PY\", \"bytes\": 5}])\n\n    def test_missing_dir_raises(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/nonexistent_xyz_dir_12345\", [\".py\"])"
+  },
+  {
+    "task_id": "FsArchV5/3",
+    "libs": [
+      "os",
+      "shutil",
+      "zipfile",
+      "glob"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Archive all files directly matching `glob_pattern` inside `src_dir` (e.g. `'*.log'`) into `archive_zip_path` using `ZIP_DEFLATED`.\nExclude directories matching the glob pattern. Create parent directories for `archive_zip_path` if needed.\nIf `delete_originals` is `True`, remove each archived file from `src_dir` after the zip closes cleanly.\nReturn `{'archived': sorted_filenames, 'total_bytes': int}`.\nYou should write self-contained code starting with:\n```python\nimport glob\nimport os\nimport zipfile\n\ndef task_func(src_dir: str, archive_zip_path: str, glob_pattern: str = \"*.log\", delete_originals: bool = False):\n```",
+    "code_prompt": "import glob\nimport os\nimport zipfile\n\ndef task_func(src_dir: str, archive_zip_path: str, glob_pattern: str = \"*.log\", delete_originals: bool = False):",
+    "canonical_solution": "if not os.path.isdir(src_dir):\n    raise FileNotFoundError(f\"Missing src_dir: {src_dir}\")\nmatched = sorted(\n    p for p in glob.glob(os.path.join(src_dir, glob_pattern))\n    if os.path.isfile(p)\n)\nparent = os.path.dirname(os.path.abspath(archive_zip_path))\nif parent:\n    os.makedirs(parent, exist_ok=True)\nnames = []\ntotal = 0\nwith zipfile.ZipFile(archive_zip_path, \"w\", compression=zipfile.ZIP_DEFLATED) as zf:\n    for p in matched:\n        fname = os.path.basename(p)\n        zf.write(p, arcname=fname)\n        names.append(fname)\n        total += os.path.getsize(p)\nif delete_originals:\n    for p in matched:\n        os.remove(p)\nreturn {\"archived\": names, \"total_bytes\": total}",
+    "test": "import os\nimport tempfile\nimport unittest\nimport zipfile\n\nclass TestCases(unittest.TestCase):\n    def test_archive_and_optional_delete(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            src = os.path.join(tmp, \"logs\")\n            os.makedirs(src)\n            f1 = os.path.join(src, \"app.log\")\n            f2 = os.path.join(src, \"keep.txt\")\n            open(f1, \"w\").write(\"hello\")\n            open(f2, \"w\").write(\"stay\")\n            zpath = os.path.join(tmp, \"out\", \"logs.zip\")\n            res = task_func(src, zpath, \"*.log\", delete_originals=True)\n            self.assertEqual(res, {\"archived\": [\"app.log\"], \"total_bytes\": 5})\n            self.assertFalse(os.path.exists(f1))\n            self.assertTrue(os.path.exists(f2))\n            with zipfile.ZipFile(zpath) as zf:\n                self.assertEqual(zf.namelist(), [\"app.log\"])\n\n    def test_missing_src_raises(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            with self.assertRaises(FileNotFoundError):\n                task_func(os.path.join(tmp, \"none\"), os.path.join(tmp, \"a.zip\"))"
+  },
+  {
+    "task_id": "FsArchV5/4",
+    "libs": [
+      "os",
+      "shutil",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Synchronize regular files recursively from `src_dir` to `dst_dir` preserving relative directory layout using `shutil.copy2`.\nSkip files matching any filename in `ignore_names` (e.g. `{'.DS_Store', 'Thumbs.db'}`).\nOnly copy a file when it does not exist in `dst_dir` OR its size differs from the destination copy.\nRaise `FileNotFoundError` if `src_dir` doesn't exist.\nReturn `{'copied': sorted_posix_rel_paths, 'skipped_existing': int}`.\nYou should write self-contained code starting with:\n```python\nfrom pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str, ignore_names: set[str] | None = None):\n```",
+    "code_prompt": "from pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str, ignore_names: set[str] | None = None):",
+    "canonical_solution": "src = Path(src_dir)\nif not src.is_dir():\n    raise FileNotFoundError(f\"Missing src_dir: {src_dir}\")\nignored = set(ignore_names or ())\ndst = Path(dst_dir)\ndst.mkdir(parents=True, exist_ok=True)\ncopied = []\nskipped = 0\nfor item in sorted(src.rglob(\"*\")):\n    if not item.is_file() or item.name in ignored:\n        continue\n    rel = item.relative_to(src)\n    target = dst / rel\n    target.parent.mkdir(parents=True, exist_ok=True)\n    if target.exists() and target.stat().st_size == item.stat().st_size:\n        skipped += 1\n        continue\n    shutil.copy2(item, target)\n    copied.append(rel.as_posix())\nreturn {\"copied\": sorted(copied), \"skipped_existing\": skipped}",
+    "test": "import tempfile\nimport unittest\nfrom pathlib import Path\n\nclass TestCases(unittest.TestCase):\n    def test_sync_incremental(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            s, d = Path(tmp) / \"src\", Path(tmp) / \"dst\"\n            (s / \"sub\").mkdir(parents=True)\n            (s / \"a.txt\").write_text(\"123\")\n            (s / \"sub\" / \"b.txt\").write_text(\"4567\")\n            (s / \".DS_Store\").write_text(\"x\")\n            res1 = task_func(str(s), str(d), {\".DS_Store\"})\n            self.assertEqual(res1, {\"copied\": [\"a.txt\", \"sub/b.txt\"], \"skipped_existing\": 0})\n            (s / \"a.txt\").write_text(\"123456\")\n            res2 = task_func(str(s), str(d), {\".DS_Store\"})\n            self.assertEqual(res2, {\"copied\": [\"a.txt\"], \"skipped_existing\": 1})\n\n    def test_missing_src_raises(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            with self.assertRaises(FileNotFoundError):\n                task_func(str(Path(tmp) / \"missing\"), tmp)"
+  },
+  {
+    "task_id": "FsArchV5/5",
+    "libs": [
+      "os",
+      "hashlib",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find exact duplicate files inside `root_dir` (recursively). Ignore empty (`0`-byte) files.\nGroup files by byte size first, and only compute `hashlib.sha256` for size groups containing at least 2 files.\nKeep only content groups with >= 2 identical files.\nRaise `FileNotFoundError` if `root_dir` is not an existing directory.\nReturn a list of sorted relative POSIX-path lists, sorted by the first path in each group (empty list if no duplicates exist).\nYou should write self-contained code starting with:\n```python\nimport hashlib\nfrom pathlib import Path\n\ndef task_func(root_dir: str):\n```",
+    "code_prompt": "import hashlib\nfrom pathlib import Path\n\ndef task_func(root_dir: str):",
+    "canonical_solution": "root = Path(root_dir)\nif not root.is_dir():\n    raise FileNotFoundError(f\"Directory not found: {root_dir}\")\nby_size = {}\nfor p in root.rglob(\"*\"):\n    if p.is_file():\n        sz = p.stat().st_size\n        if sz > 0:\n            by_size.setdefault(sz, []).append(p)\nby_hash = {}\nfor paths in by_size.values():\n    if len(paths) < 2:\n        continue\n    for p in paths:\n        h = hashlib.sha256(p.read_bytes()).hexdigest()\n        by_hash.setdefault(h, []).append(p.relative_to(root).as_posix())\ngroups = [sorted(v) for v in by_hash.values() if len(v) >= 2]\ngroups.sort(key=lambda g: g[0])\nreturn groups",
+    "test": "import tempfile\nimport unittest\nfrom pathlib import Path\n\nclass TestCases(unittest.TestCase):\n    def test_duplicates_and_empty_ignored(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            r = Path(tmp)\n            (r / \"a.txt\").write_bytes(b\"same\")\n            (r / \"sub\").mkdir()\n            (r / \"sub\" / \"b.txt\").write_bytes(b\"same\")\n            (r / \"unique.txt\").write_bytes(b\"diff\")\n            (r / \"e1.txt\").write_bytes(b\"\")\n            (r / \"e2.txt\").write_bytes(b\"\")\n            self.assertEqual(task_func(tmp), [[\"a.txt\", \"sub/b.txt\"]])\n\n    def test_missing_dir(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/no_such_dir_987654\")"
+  },
+  {
+    "task_id": "FsArchV5/6",
+    "libs": [
+      "os",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Inspect all direct entries (non-recursive) in `folder` using `os.scandir` / `Path.iterdir`.\nClassify each entry name into `'dirs'`, `'files'`, `'symlinks_valid'`, or `'symlinks_broken'` (remember a broken symlink returns `is_symlink() == True` and `exists() == False`!).\nRaise `FileNotFoundError` if `folder` doesn't exist.\nReturn a dict of those 4 keys with sorted entry basenames.\nYou should write self-contained code starting with:\n```python\nfrom pathlib import Path\n\ndef task_func(folder: str):\n```",
+    "code_prompt": "from pathlib import Path\n\ndef task_func(folder: str):",
+    "canonical_solution": "root = Path(folder)\nif not root.is_dir():\n    raise FileNotFoundError(f\"Not a directory: {folder}\")\nres = {\"dirs\": [], \"files\": [], \"symlinks_valid\": [], \"symlinks_broken\": []}\nfor p in root.iterdir():\n    if p.is_symlink():\n        if p.exists():\n            res[\"symlinks_valid\"].append(p.name)\n        else:\n            res[\"symlinks_broken\"].append(p.name)\n    elif p.is_dir():\n        res[\"dirs\"].append(p.name)\n    elif p.is_file():\n        res[\"files\"].append(p.name)\nfor k in res:\n    res[k].sort()\nreturn res",
+    "test": "import os\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\nclass TestCases(unittest.TestCase):\n    def test_classify_entries(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            r = Path(tmp)\n            (r / \"sub\").mkdir()\n            tgt = r / \"data.txt\"\n            tgt.write_text(\"hi\")\n            os.symlink(tgt, r / \"good_link\")\n            os.symlink(r / \"gone.txt\", r / \"bad_link\")\n            res = task_func(tmp)\n            self.assertEqual(res, {\n                \"dirs\": [\"sub\"],\n                \"files\": [\"data.txt\"],\n                \"symlinks_valid\": [\"good_link\"],\n                \"symlinks_broken\": [\"bad_link\"],\n            })\n\n    def test_missing_raises(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/no_folder_abc_111\")"
+  },
+  {
+    "task_id": "FsArchV5/7",
+    "libs": [
+      "os",
+      "json",
+      "shutil",
+      "tempfile"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Atomically update `target_json_path` with `data`:\n- If `target_json_path` already exists, copy the existing file to `<target_json_path>.bak` using `shutil.copy2` first.\n- Write `json.dumps(data, indent=2, sort_keys=True)` into a temporary file inside the SAME directory (`tempfile.NamedTemporaryFile(..., dir=parent, delete=False)`), flush + close, then `os.replace(tmp_path, target_json_path)`.\nReturn `{'had_backup': bool, 'bytes_written': int}`.\nYou should write self-contained code starting with:\n```python\nimport json\nimport os\nimport shutil\nimport tempfile\n\ndef task_func(target_json_path: str, data: dict):\n```",
+    "code_prompt": "import json\nimport os\nimport shutil\nimport tempfile\n\ndef task_func(target_json_path: str, data: dict):",
+    "canonical_solution": "parent = os.path.dirname(os.path.abspath(target_json_path))\nos.makedirs(parent, exist_ok=True)\nhad_bak = os.path.exists(target_json_path)\nif had_bak:\n    shutil.copy2(target_json_path, target_json_path + \".bak\")\npayload = json.dumps(data, indent=2, sort_keys=True)\nfd, tmp_path = tempfile.mkstemp(prefix=\".tmp_\", dir=parent)\ntry:\n    with os.fdopen(fd, \"w\", encoding=\"utf-8\") as fh:\n        fh.write(payload)\n    os.replace(tmp_path, target_json_path)\nexcept Exception:\n    if os.path.exists(tmp_path):\n        os.remove(tmp_path)\n    raise\nreturn {\"had_backup\": had_bak, \"bytes_written\": os.path.getsize(target_json_path)}",
+    "test": "import json\nimport os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_create_and_backup(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            fp = os.path.join(tmp, \"cfg\", \"state.json\")\n            r1 = task_func(fp, {\"v\": 1})\n            self.assertFalse(r1[\"had_backup\"])\n            self.assertFalse(os.path.exists(fp + \".bak\"))\n            r2 = task_func(fp, {\"v\": 2})\n            self.assertTrue(r2[\"had_backup\"])\n            self.assertEqual(json.load(open(fp)), {\"v\": 2})\n            self.assertEqual(json.load(open(fp + \".bak\")), {\"v\": 1})\n\n    def test_non_serializable_leaves_original_intact(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            fp = os.path.join(tmp, \"s.json\")\n            task_func(fp, {\"ok\": True})\n            with self.assertRaises(TypeError):\n                task_func(fp, {\"bad\": {1, 2}})\n            self.assertEqual(json.load(open(fp)), {\"ok\": True})"
+  },
+  {
+    "task_id": "FsArchV5/8",
+    "libs": [
+      "os",
+      "glob",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given `log_dir` and `keep_count >= 0`, locate all regular files matching `*.log` directly inside `log_dir`.\nSort files newest-first by `(stat.st_mtime_ns, name)` descending, keep the newest `keep_count` files, and delete the rest using `os.remove`.\nRaise `ValueError` if `keep_count < 0`, or `FileNotFoundError` if `log_dir` doesn't exist.\nReturn `{'kept': sorted_kept_names, 'deleted': sorted_deleted_names}`.\nYou should write self-contained code starting with:\n```python\nimport os\nfrom pathlib import Path\n\ndef task_func(log_dir: str, keep_count: int = 3):\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\n\ndef task_func(log_dir: str, keep_count: int = 3):",
+    "canonical_solution": "if keep_count < 0:\n    raise ValueError(\"keep_count must be >= 0\")\nroot = Path(log_dir)\nif not root.is_dir():\n    raise FileNotFoundError(f\"Missing log_dir: {log_dir}\")\nfiles = [p for p in root.glob(\"*.log\") if p.is_file()]\nfiles.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)\nkept_paths = files[:keep_count]\ndel_paths = files[keep_count:]\nfor p in del_paths:\n    os.remove(p)\nreturn {\n    \"kept\": sorted(p.name for p in kept_paths),\n    \"deleted\": sorted(p.name for p in del_paths),\n}",
+    "test": "import os\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\nclass TestCases(unittest.TestCase):\n    def test_prune_oldest(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            r = Path(tmp)\n            for idx, name in enumerate([\"a.log\", \"b.log\", \"c.log\", \"d.log\"]):\n                p = r / name\n                p.write_text(name)\n                os.utime(p, (1000 + idx, 1000 + idx))\n            (r / \"other.txt\").write_text(\"keep\")\n            res = task_func(tmp, keep_count=2)\n            self.assertEqual(res, {\"kept\": [\"c.log\", \"d.log\"], \"deleted\": [\"a.log\", \"b.log\"]})\n            self.assertTrue((r / \"other.txt\").exists())\n\n    def test_zero_keep_and_errors(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            (Path(tmp) / \"x.log\").write_text(\"1\")\n            self.assertEqual(task_func(tmp, keep_count=0), {\"kept\": [], \"deleted\": [\"x.log\"]})\n            with self.assertRaises(ValueError):\n                task_func(tmp, keep_count=-1)"
+  },
+  {
+    "task_id": "FsArchV5/9",
+    "libs": [
+      "zipfile",
+      "pandas",
+      "io"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read all `.csv` files inside a zip archive `zip_path` directly in memory using `zipfile.ZipFile` (without extracting to disk), ignoring directories and `__MACOSX` entries.\nConcatenate rows, drop rows missing `'region'` or `'amount'`, coerce `'amount'` to numeric (dropping invalid values), and sum `'amount'` grouped by `'region'`.\nIf no valid CSV rows exist, return an empty DataFrame with columns `['region', 'total_amount']`.\nSort ascending by `'region'`.\nYou should write self-contained code starting with:\n```python\nimport io\nimport zipfile\nimport pandas as pd\n\ndef task_func(zip_path: str):\n```",
+    "code_prompt": "import io\nimport zipfile\nimport pandas as pd\n\ndef task_func(zip_path: str):",
+    "canonical_solution": "frames = []\nwith zipfile.ZipFile(zip_path, \"r\") as zf:\n    for name in zf.namelist():\n        if name.endswith(\"/\") or name.startswith(\"__MACOSX/\") or not name.lower().endswith(\".csv\"):\n            continue\n        with zf.open(name, \"r\") as fh:\n            df = pd.read_csv(io.BytesIO(fh.read()))\n            if {\"region\", \"amount\"}.issubset(df.columns):\n                frames.append(df[[\"region\", \"amount\"]])\nif not frames:\n    return pd.DataFrame(columns=[\"region\", \"total_amount\"])\nall_df = pd.concat(frames, ignore_index=True)\nall_df[\"amount\"] = pd.to_numeric(all_df[\"amount\"], errors=\"coerce\")\nall_df = all_df.dropna(subset=[\"region\", \"amount\"])\nif all_df.empty:\n    return pd.DataFrame(columns=[\"region\", \"total_amount\"])\nout = (\n    all_df.groupby(\"region\", as_index=False, sort=True)\n    .agg(total_amount=(\"amount\", \"sum\"))\n)\nreturn out[[\"region\", \"total_amount\"]]",
+    "test": "import os\nimport tempfile\nimport unittest\nimport zipfile\n\nclass TestCases(unittest.TestCase):\n    def test_read_zipped_csvs(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            zp = os.path.join(tmp, \"sales.zip\")\n            with zipfile.ZipFile(zp, \"w\") as zf:\n                zf.writestr(\"jan.csv\", \"region,amount\\nNorth,10\\nSouth,bad\\n\")\n                zf.writestr(\"sub/feb.csv\", \"region,amount\\nNorth,15\\nWest,5\\n\")\n                zf.writestr(\"__MACOSX/._jan.csv\", \"junk\")\n            df = task_func(zp)\n            self.assertEqual(list(df.columns), [\"region\", \"total_amount\"])\n            self.assertEqual(df[\"region\"].tolist(), [\"North\", \"West\"])\n            self.assertEqual(df[\"total_amount\"].tolist(), [25.0, 5.0])\n\n    def test_no_csvs(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            zp = os.path.join(tmp, \"empty.zip\")\n            with zipfile.ZipFile(zp, \"w\") as zf:\n                zf.writestr(\"readme.txt\", \"hi\")\n            df = task_func(zp)\n            self.assertTrue(df.empty)\n            self.assertEqual(list(df.columns), [\"region\", \"total_amount\"])"
+  },
+  {
+    "task_id": "FsArchV5/10",
+    "libs": [
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Count lines across a list of explicit file paths `file_paths`.\nFor each path:\n- Try opening as UTF-8 and counting non-empty stripped lines (`sum(1 for ln in fh if ln.strip())`).\n- Catch `FileNotFoundError`, `PermissionError`, `IsADirectoryError`, `OSError`, and `UnicodeDecodeError`, recording them under `errors` as `(path, type(exc).__name__)`.\nReturn `{'line_counts': dict_path_to_int, 'total_lines': int, 'errors': list_of_tuples}`.\nYou should write self-contained code starting with:\n```python\ndef task_func(file_paths: list[str]):\n```",
+    "code_prompt": "def task_func(file_paths: list[str]):",
+    "canonical_solution": "counts = {}\nerrors = []\ntotal = 0\nfor path in file_paths:\n    try:\n        with open(path, \"r\", encoding=\"utf-8\") as fh:\n            n = sum(1 for ln in fh if ln.strip())\n        counts[path] = n\n        total += n\n    except (FileNotFoundError, PermissionError, IsADirectoryError, UnicodeDecodeError, OSError) as exc:\n        errors.append((path, type(exc).__name__))\nreturn {\"line_counts\": counts, \"total_lines\": total, \"errors\": errors}",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_counts_and_error_recording(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            ok = os.path.join(tmp, \"a.txt\")\n            bad_utf = os.path.join(tmp, \"bin.dat\")\n            missing = os.path.join(tmp, \"missing.txt\")\n            open(ok, \"w\", encoding=\"utf-8\").write(\"one\\n\\n two \\n\")\n            open(bad_utf, \"wb\").write(b\"\\xff\\xfe\")\n            res = task_func([ok, bad_utf, missing, tmp])\n            self.assertEqual(res[\"line_counts\"], {ok: 2})\n            self.assertEqual(res[\"total_lines\"], 2)\n            self.assertEqual(dict(res[\"errors\"])[missing], \"FileNotFoundError\")\n            self.assertEqual(dict(res[\"errors\"])[bad_utf], \"UnicodeDecodeError\")\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {\"line_counts\": {}, \"total_lines\": 0, \"errors\": []})"
+  },
+  {
+    "task_id": "SqlXmlV5/1",
+    "libs": [
+      "sqlite3",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Load `orders` (`list[tuple[str, str, float]]` of `(order_id, customer, amount)`) into an in-memory `sqlite3` table `(order_id TEXT PRIMARY KEY, customer TEXT, amount REAL)` using parameterized `INSERT OR IGNORE` (so duplicate `order_id`s keep the first record!).\nQuery total spend and order count per customer where total spend `>= min_spend`, ordered descending by total spend then ascending by customer.\nClose the SQLite connection cleanly and return a `pandas.DataFrame` with columns `['customer', 'order_count', 'total_spend']`.\nYou should write self-contained code starting with:\n```python\nimport sqlite3\nimport pandas as pd\n\ndef task_func(orders: list[tuple[str, str, float]], min_spend: float = 0.0):\n```",
+    "code_prompt": "import sqlite3\nimport pandas as pd\n\ndef task_func(orders: list[tuple[str, str, float]], min_spend: float = 0.0):",
+    "canonical_solution": "conn = sqlite3.connect(\":memory:\")\ntry:\n    conn.execute(\n        \"CREATE TABLE orders (order_id TEXT PRIMARY KEY, customer TEXT NOT NULL, amount REAL NOT NULL)\"\n    )\n    conn.executemany(\n        \"INSERT OR IGNORE INTO orders (order_id, customer, amount) VALUES (?, ?, ?)\",\n        [(oid, cust, float(amt)) for oid, cust, amt in orders],\n    )\n    rows = conn.execute(\n        \"\"\"\n        SELECT customer, COUNT(*) AS order_count, SUM(amount) AS total_spend\n        FROM orders\n        GROUP BY customer\n        HAVING SUM(amount) >= ?\n        ORDER BY total_spend DESC, customer ASC\n        \"\"\",\n        (float(min_spend),),\n    ).fetchall()\nfinally:\n    conn.close()\nreturn pd.DataFrame(rows, columns=[\"customer\", \"order_count\", \"total_spend\"])",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_pk_and_having(self):\n        orders = [\n            (\"o1\", \"Alice\", 50.0),\n            (\"o1\", \"Alice\", 999.0),\n            (\"o2\", \"Bob\", 30.0),\n            (\"o3\", \"Alice\", 20.0),\n            (\"o4\", \"Cara\", 70.0),\n        ]\n        df = task_func(orders, min_spend=40.0)\n        self.assertEqual(list(df.columns), [\"customer\", \"order_count\", \"total_spend\"])\n        self.assertEqual(df[\"customer\"].tolist(), [\"Alice\", \"Cara\"])\n        self.assertEqual(df[\"order_count\"].tolist(), [2, 1])\n        self.assertAlmostEqual(df.loc[0, \"total_spend\"], 70.0)\n\n    def test_empty(self):\n        df = task_func([], min_spend=10.0)\n        self.assertTrue(df.empty)\n        self.assertEqual(list(df.columns), [\"customer\", \"order_count\", \"total_spend\"])"
+  },
+  {
+    "task_id": "SqlXmlV5/2",
+    "libs": [
+      "xml"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse an XML string containing `<orders><order id=\"...\"><item qty=\"...\" price=\"...\" taxable=\"true|false\"/></order></orders>` using `xml.etree.ElementTree`.\nRaise `ValueError` on malformed XML (`ET.ParseError`).\nMissing or blank `'qty'` defaults to `0`, missing `'price'` defaults to `0.0`, `'taxable'` defaults to `'false'` (case-insensitive `'true'` adds `tax_rate * subtotal`).\nSkip `<order>` elements lacking an `'id'` attribute.\nReturn a dict mapping `order_id -> round(order_total, 2)`.\nYou should write self-contained code starting with:\n```python\nimport xml.etree.ElementTree as ET\n\ndef task_func(xml_text: str, tax_rate: float = 0.1):\n```",
+    "code_prompt": "import xml.etree.ElementTree as ET\n\ndef task_func(xml_text: str, tax_rate: float = 0.1):",
+    "canonical_solution": "try:\n    root = ET.fromstring(xml_text)\nexcept ET.ParseError as exc:\n    raise ValueError(f\"Malformed XML: {exc}\") from exc\ntotals = {}\nfor order in root.findall(\".//order\"):\n    oid = order.attrib.get(\"id\")\n    if not oid:\n        continue\n    total = 0.0\n    for item in order.findall(\"item\"):\n        try:\n            qty = float(item.attrib.get(\"qty\") or 0)\n            price = float(item.attrib.get(\"price\") or 0)\n        except ValueError:\n            continue\n        sub = qty * price\n        if (item.attrib.get(\"taxable\") or \"false\").strip().lower() == \"true\":\n            sub *= 1.0 + tax_rate\n        total += sub\n    totals[oid] = round(total, 2)\nreturn totals",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_parse_xml_orders(self):\n        xml = '''<orders>\n            <order id=\"A1\"><item qty=\"2\" price=\"10\" taxable=\"True\"/><item qty=\"1\" price=\"5\"/></order>\n            <order><item qty=\"5\" price=\"5\"/></order>\n            <order id=\"A2\"><item price=\"10\"/></order>\n        </orders>'''\n        self.assertEqual(task_func(xml, tax_rate=0.2), {\"A1\": 29.0, \"A2\": 0.0})\n\n    def test_bad_xml_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"<orders><broken></orders>\")"
+  },
+  {
+    "task_id": "SqlXmlV5/3",
+    "libs": [
+      "configparser"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse an INI configuration string using `configparser.ConfigParser(interpolation=None)`.\nNotice `interpolation=None` is critical so `'%'` characters in passwords or URLs do NOT raise `InterpolationSyntaxError`!\nExtract every non-DEFAULT section into a nested dict with typed values:\n`'true'`/`'yes'` -> `True`, `'false'`/`'no'` -> `False` (case-insensitive), integer strings -> `int`, float strings -> `float`, otherwise trimmed string.\nReturn the nested dict `{section: {key: typed_value}}`.\nYou should write self-contained code starting with:\n```python\nimport configparser\n\ndef _cast(val: str):\n    s = val.strip()\n    low = s.lower()\n    if low in (\"true\", \"yes\"):\n        return True\n    if low in (\"false\", \"no\"):\n        return False\n    try:\n        return int(s)\n    except ValueError:\n        pass\n    try:\n        return float(s)\n    except ValueError:\n        return s\n\ndef task_func(ini_text: str):\n```",
+    "code_prompt": "import configparser\n\ndef _cast(val: str):\n    s = val.strip()\n    low = s.lower()\n    if low in (\"true\", \"yes\"):\n        return True\n    if low in (\"false\", \"no\"):\n        return False\n    try:\n        return int(s)\n    except ValueError:\n        pass\n    try:\n        return float(s)\n    except ValueError:\n        return s\n\ndef task_func(ini_text: str):",
+    "canonical_solution": "cp = configparser.ConfigParser(interpolation=None)\ncp.read_string(ini_text)\nout = {}\nfor sec in cp.sections():\n    out[sec] = {k: _cast(v) for k, v in cp.items(sec)}\nreturn out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_percent_and_type_casting(self):\n        ini = '''\n        [app]\n        debug = True\n        workers = 4\n        ratio = 0.75\n        token = p@ss%word%100\n        [db]\n        ssl = no\n        '''\n        res = task_func(ini)\n        self.assertEqual(res[\"app\"], {\"debug\": True, \"workers\": 4, \"ratio\": 0.75, \"token\": \"p@ss%word%100\"})\n        self.assertEqual(res[\"db\"], {\"ssl\": False})\n\n    def test_empty(self):\n        self.assertEqual(task_func(\"\"), {})"
+  },
+  {
+    "task_id": "SqlXmlV5/4",
+    "libs": [
+      "html",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Extract clean plain text from HTML snippets:\n1. Remove `<script>...</script>` and `<style>...</style>` blocks completely (case-insensitive, multiline).\n2. Strip all remaining `<...>` tags replacing them with a single space.\n3. Unescape HTML entities using `html.unescape`.\n4. Collapse runs of whitespace into single spaces and strip outer whitespace.\nReturn the list of cleaned strings in the same order.\nYou should write self-contained code starting with:\n```python\nimport html\nimport re\n\ndef task_func(snippets: list[str]):\n```",
+    "code_prompt": "import html\nimport re\n\ndef task_func(snippets: list[str]):",
+    "canonical_solution": "script_re = re.compile(r\"<(script|style)\\b[^>]*>.*?</\\1>\", flags=re.IGNORECASE | re.DOTALL)\ntag_re = re.compile(r\"<[^>]+>\")\nws_re = re.compile(r\"\\s+\")\ncleaned = []\nfor raw in snippets:\n    no_script = script_re.sub(\" \", raw)\n    no_tags = tag_re.sub(\" \", no_script)\n    unescaped = html.unescape(no_tags)\n    cleaned.append(ws_re.sub(\" \", unescaped).strip())\nreturn cleaned",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_strip_and_unescape(self):\n        snips = [\n            \"<h1>Hello &amp; Welcome</h1><script>alert(1);</script><p>Price: &lt;$10</p>\",\n            \"<STYLE>body{color:red}</STYLE>  Plain\\n\\tText  \",\n        ]\n        self.assertEqual(task_func(snips), [\"Hello & Welcome Price: <$10\", \"Plain Text\"])\n\n    def test_empty(self):\n        self.assertEqual(task_func([\"\", \"<br/>\"]), [\"\", \"\"])"
+  },
+  {
+    "task_id": "SqlXmlV5/5",
+    "libs": [
+      "ast"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Safely evaluate key-value assignment lines `'key = python_literal'` using `ast.literal_eval`.\nIgnore blank lines and `#` comment lines.\nSkip malformed lines (missing `'='`, empty key) or any value failing `ast.literal_eval` (such as function calls `__import__('os')`, raising `(ValueError, SyntaxError, MemoryError, TypeError)`).\nReturn `{'parsed': dict_key_to_value, 'rejected_lines': list_of_1based_line_numbers}`.\nYou should write self-contained code starting with:\n```python\nimport ast\n\ndef task_func(config_text: str):\n```",
+    "code_prompt": "import ast\n\ndef task_func(config_text: str):",
+    "canonical_solution": "parsed = {}\nrejected = []\nfor lineno, raw in enumerate(config_text.splitlines(), start=1):\n    line = raw.strip()\n    if not line or line.startswith(\"#\"):\n        continue\n    if \"=\" not in line:\n        rejected.append(lineno)\n        continue\n    k, v = line.split(\"=\", 1)\n    key = k.strip()\n    if not key:\n        rejected.append(lineno)\n        continue\n    try:\n        parsed[key] = ast.literal_eval(v.strip())\n    except (ValueError, SyntaxError, MemoryError, TypeError):\n        rejected.append(lineno)\nreturn {\"parsed\": parsed, \"rejected_lines\": rejected}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_safe_eval_and_rejection(self):\n        txt = '''# comment\n        ports = [80, 443]\n        evil = __import__('os').system('ls')\n        no_equals\n        flags = {'a': True, 'b': None}\n        '''\n        res = task_func(txt)\n        self.assertEqual(res[\"parsed\"], {\"ports\": [80, 443], \"flags\": {\"a\": True, \"b\": None}})\n        self.assertEqual(res[\"rejected_lines\"], [3, 4])\n\n    def test_empty(self):\n        self.assertEqual(task_func(\"# only comment\\n\"), {\"parsed\": {}, \"rejected_lines\": []})"
+  },
+  {
+    "task_id": "SqlXmlV5/6",
+    "libs": [
+      "xml",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse an RSS-like XML feed `<feed><entry><title>...</title><published>YYYY-MM-DD</published><category>...</category></entry></feed>`.\nKeep entries matching optional `category` (if `category` is not `None`, require exact case-sensitive `<category>` match) and with valid ISO `YYYY-MM-DD` `<published>` date `>= cutoff_date` (`YYYY-MM-DD`).\nSort kept entries newest `'published'` date first, breaking ties alphabetically by `'title'`.\nReturn a list of dicts `{'title': str, 'published': str, 'category': str}`.\nYou should write self-contained code starting with:\n```python\nfrom datetime import datetime\nimport xml.etree.ElementTree as ET\n\ndef task_func(xml_feed: str, cutoff_date: str, category: str | None = None):\n```",
+    "code_prompt": "from datetime import datetime\nimport xml.etree.ElementTree as ET\n\ndef task_func(xml_feed: str, cutoff_date: str, category: str | None = None):",
+    "canonical_solution": "cutoff = datetime.strptime(cutoff_date, \"%Y-%m-%d\").date()\nroot = ET.fromstring(xml_feed)\nkept = []\nfor entry in root.findall(\".//entry\"):\n    title = (entry.findtext(\"title\") or \"\").strip()\n    pub = (entry.findtext(\"published\") or \"\").strip()\n    cat = (entry.findtext(\"category\") or \"\").strip()\n    if not title or not pub:\n        continue\n    if category is not None and cat != category:\n        continue\n    try:\n        dt = datetime.strptime(pub, \"%Y-%m-%d\").date()\n    except ValueError:\n        continue\n    if dt >= cutoff:\n        kept.append({\"title\": title, \"published\": pub, \"category\": cat})\nkept.sort(key=lambda r: r[\"title\"])\nkept.sort(key=lambda r: r[\"published\"], reverse=True)\nreturn kept",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_filter_and_sort(self):\n        xml = '''<feed>\n            <entry><title>B</title><published>2026-05-10</published><category>ml</category></entry>\n            <entry><title>A</title><published>2026-05-10</published><category>ml</category></entry>\n            <entry><title>Old</title><published>2026-01-01</published><category>ml</category></entry>\n            <entry><title>BadDate</title><published>2026-02-30</published><category>ml</category></entry>\n            <entry><title>Other</title><published>2026-06-01</published><category>web</category></entry>\n        </feed>'''\n        res = task_func(xml, \"2026-05-01\", category=\"ml\")\n        self.assertEqual([r[\"title\"] for r in res], [\"A\", \"B\"])\n\n    def test_all_categories(self):\n        xml = \"<feed><entry><title>X</title><published>2026-06-01</published></entry></feed>\"\n        self.assertEqual(task_func(xml, \"2026-01-01\", category=None), [{\"title\": \"X\", \"published\": \"2026-06-01\", \"category\": \"\"}])"
+  },
+  {
+    "task_id": "SqlXmlV5/7",
+    "libs": [
+      "sqlite3"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create an in-memory SQLite table `metrics(service TEXT, env TEXT, latency_ms REAL, PRIMARY KEY(service, env))`.\nApply `updates` (`list[tuple[str, str, float]]`) using `INSERT INTO ... ON CONFLICT(service, env) DO UPDATE SET latency_ms = excluded.latency_ms`.\nThen query average latency per service across only environments in `envs` (if `envs` is empty, return `{}`).\nBuild exact placeholder string `','.join('?' * len(envs))` for parameterized execution.\nReturn dict `{service: round(avg_latency, 2)}`.\nYou should write self-contained code starting with:\n```python\nimport sqlite3\n\ndef task_func(updates: list[tuple[str, str, float]], envs: list[str]):\n```",
+    "code_prompt": "import sqlite3\n\ndef task_func(updates: list[tuple[str, str, float]], envs: list[str]):",
+    "canonical_solution": "if not envs:\n    return {}\nconn = sqlite3.connect(\":memory:\")\ntry:\n    conn.execute(\n        \"CREATE TABLE metrics (service TEXT, env TEXT, latency_ms REAL, PRIMARY KEY(service, env))\"\n    )\n    conn.executemany(\n        \"\"\"\n        INSERT INTO metrics (service, env, latency_ms) VALUES (?, ?, ?)\n        ON CONFLICT(service, env) DO UPDATE SET latency_ms = excluded.latency_ms\n        \"\"\",\n        [(s, e, float(lat)) for s, e, lat in updates],\n    )\n    placeholders = \",\".join([\"?\"] * len(envs))\n    rows = conn.execute(\n        f\"SELECT service, AVG(latency_ms) FROM metrics WHERE env IN ({placeholders}) GROUP BY service\",\n        list(envs),\n    ).fetchall()\n    return {svc: round(avg, 2) for svc, avg in rows}\nfinally:\n    conn.close()",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_upsert_and_in_clause(self):\n        upds = [\n            (\"auth\", \"prod\", 100.0),\n            (\"auth\", \"prod\", 20.0),\n            (\"auth\", \"stage\", 40.0),\n            (\"auth\", \"dev\", 999.0),\n        ]\n        self.assertEqual(task_func(upds, [\"prod\", \"stage\"]), {\"auth\": 30.0})\n\n    def test_empty_envs(self):\n        self.assertEqual(task_func([(\"a\", \"prod\", 10.0)], []), {})"
+  },
+  {
+    "task_id": "SqlXmlV5/8",
+    "libs": [
+      "ast"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Inspect a Python source string `code` using `ast.parse` (raise `SyntaxError` on invalid syntax).\nCollect:\n- `'imports'`: sorted unique top-level module names from `ast.Import` and `ast.ImportFrom` (for `from pkg.sub import x`, use `'pkg.sub'`, ignoring relative `node.module is None`).\n- `'functions'`: sorted list of all defined top-level/nested `FunctionDef` + `AsyncFunctionDef` names.\n- `'has_star_import'`: `True` if any `alias.name == '*'` appears.\nReturn `{'imports': list[str], 'functions': list[str], 'has_star_import': bool}`.\nYou should write self-contained code starting with:\n```python\nimport ast\n\ndef task_func(code: str):\n```",
+    "code_prompt": "import ast\n\ndef task_func(code: str):",
+    "canonical_solution": "tree = ast.parse(code)\nimports = set()\nfuncs = set()\nstar = False\nfor node in ast.walk(tree):\n    if isinstance(node, ast.Import):\n        for alias in node.names:\n            imports.add(alias.name)\n    elif isinstance(node, ast.ImportFrom):\n        if node.module:\n            imports.add(node.module)\n        if any(alias.name == \"*\" for alias in node.names):\n            star = True\n    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):\n        funcs.add(node.name)\nreturn {\n    \"imports\": sorted(imports),\n    \"functions\": sorted(funcs),\n    \"has_star_import\": star,\n}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_ast_summary(self):\n        src = '''\n        import os, sys\n        from pathlib import Path\n        from math import *\n        def f1():\n            def inner(): pass\n        async def f2(): pass\n        '''\n        import textwrap\n        res = task_func(textwrap.dedent(src))\n        self.assertEqual(res, {\n            \"imports\": [\"math\", \"os\", \"pathlib\", \"sys\"],\n            \"functions\": [\"f1\", \"f2\", \"inner\"],\n            \"has_star_import\": True,\n        })\n\n    def test_syntax_error_propagates(self):\n        with self.assertRaises(SyntaxError):\n            task_func(\"def broken(:\")"
+  },
+  {
+    "task_id": "SqlXmlV5/9",
+    "libs": [
+      "configparser"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Load defaults from `ini_text` (single section `[settings]`, or missing `[settings]` treats defaults as `{}`), then apply CLI-style overrides `['key=value', ...]`.\nStrip outer whitespace around keys and values; skip empty/malformed override strings lacking `'='` or having empty key.\nIf `required_keys` is provided, raise `KeyError` listing the first sorted missing key if any key in `required_keys` is missing or empty after merging.\nReturn a flat sorted dict `{key: value}`.\nYou should write self-contained code starting with:\n```python\nimport configparser\n\ndef task_func(ini_text: str, overrides: list[str], required_keys: list[str] | None = None):\n```",
+    "code_prompt": "import configparser\n\ndef task_func(ini_text: str, overrides: list[str], required_keys: list[str] | None = None):",
+    "canonical_solution": "cp = configparser.ConfigParser(interpolation=None)\ncp.read_string(ini_text)\ncfg = dict(cp[\"settings\"]) if cp.has_section(\"settings\") else {}\nfor ov in overrides:\n    if not isinstance(ov, str) or \"=\" not in ov:\n        continue\n    k, v = ov.split(\"=\", 1)\n    key = k.strip().lower()\n    if key:\n        cfg[key] = v.strip()\nfor req in sorted(required_keys or ()):\n    rkey = req.lower()\n    if not cfg.get(rkey):\n        raise KeyError(f\"Missing required setting: {req}\")\nreturn dict(sorted(cfg.items()))",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_override_wins(self):\n        ini = \"[settings]\\nhost = localhost\\nport = 8000\\n\"\n        res = task_func(ini, [\" port = 9000 \", \"env=prod\", \"bad_override\"], [\"host\", \"env\"])\n        self.assertEqual(res, {\"env\": \"prod\", \"host\": \"localhost\", \"port\": \"9000\"})\n\n    def test_missing_required_raises_keyerror(self):\n        with self.assertRaises(KeyError):\n            task_func(\"[settings]\\nhost = a\\n\", [], [\"api_key\"])"
+  },
+  {
+    "task_id": "SqlXmlV5/10",
+    "libs": [
+      "sqlite3"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Search product titles in an in-memory SQLite table `products(id INT, title TEXT)` for substring `query` (case-insensitive) WITHOUT letting `'%'` or `'_'` inside `query` act as SQL wildcards!\nEscape `'\\'`, `'%'`, and `'_'` inside `query` and run `LIKE ? ESCAPE '\\'` (wrap pattern in `'%' + escaped + '%'`).\nReturn matching `id` integers sorted ascending (empty list if `query == ''`).\nYou should write self-contained code starting with:\n```python\nimport sqlite3\n\ndef task_func(products: list[tuple[int, str]], query: str):\n```",
+    "code_prompt": "import sqlite3\n\ndef task_func(products: list[tuple[int, str]], query: str):",
+    "canonical_solution": "if not query:\n    return []\nesc = query.replace(\"\\\\\", \"\\\\\\\\\").replace(\"%\", \"\\\\%\").replace(\"_\", \"\\\\_\")\npattern = f\"%{esc}%\"\nconn = sqlite3.connect(\":memory:\")\ntry:\n    conn.execute(\"CREATE TABLE products (id INTEGER, title TEXT)\")\n    conn.executemany(\"INSERT INTO products (id, title) VALUES (?, ?)\", products)\n    rows = conn.execute(\n        \"SELECT id FROM products WHERE title LIKE ? ESCAPE '\\\\' ORDER BY id ASC\",\n        (pattern,),\n    ).fetchall()\n    return [r[0] for r in rows]\nfinally:\n    conn.close()",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_literal_percent_and_underscore_escaped(self):\n        prods = [(1, \"100% Cotton\"), (2, \"1000 Cotton\"), (3, \"item_v2\"), (4, \"itemXv2\")]\n        self.assertEqual(task_func(prods, \"100%\"), [1])\n        self.assertEqual(task_func(prods, \"ITEM_v2\"), [3])\n\n    def test_empty_query(self):\n        self.assertEqual(task_func([(1, \"a\")], \"\"), [])"
+  },
+  {
+    "task_id": "IterAlgoV5/1",
+    "libs": [
+      "itertools"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Run-length encode consecutive equal statuses in `events` WITHOUT pre-sorting (so separate runs of `'up'` stay separate runs!).\nUsing `itertools.groupby`, build `runs`: list of `(status, run_length)` preserving sequence order.\nAlso compute `longest`: dict mapping each status -> longest single contiguous streak length.\nReturn `{'runs': runs, 'longest': longest}`.\nYou should write self-contained code starting with:\n```python\nfrom itertools import groupby\n\ndef task_func(events: list[str]):\n```",
+    "code_prompt": "from itertools import groupby\n\ndef task_func(events: list[str]):",
+    "canonical_solution": "runs = []\nlongest = {}\nfor status, grp in groupby(events):\n    length = sum(1 for _ in grp)\n    runs.append((status, length))\n    if length > longest.get(status, 0):\n        longest[status] = length\nreturn {\"runs\": runs, \"longest\": longest}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_non_sorted_runs(self):\n        res = task_func([\"up\", \"up\", \"down\", \"up\", \"up\", \"up\"])\n        self.assertEqual(res[\"runs\"], [(\"up\", 2), (\"down\", 1), (\"up\", 3)])\n        self.assertEqual(res[\"longest\"], {\"up\": 3, \"down\": 1})\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {\"runs\": [], \"longest\": {}})"
+  },
+  {
+    "task_id": "IterAlgoV5/2",
+    "libs": [
+      "heapq"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Merge multiple pre-sorted event streams `streams: list[list[tuple[int, str]]]` where each event is `(ts, msg)`, sorted by `ts` ascending within each stream.\nUse `heapq.merge(..., key=lambda x: x[0])`.\nDeduplicate exact `(ts, msg)` duplicates while preserving merged order, and cap output to the first `limit` events (if `limit is not None`).\nReturn the merged list of `(ts, msg)` tuples.\nYou should write self-contained code starting with:\n```python\nimport heapq\n\ndef task_func(streams: list[list[tuple[int, str]]], limit: int | None = None):\n```",
+    "code_prompt": "import heapq\n\ndef task_func(streams: list[list[tuple[int, str]]], limit: int | None = None):",
+    "canonical_solution": "if limit is not None and limit <= 0:\n    return []\nout = []\nseen = set()\nfor item in heapq.merge(*streams, key=lambda x: x[0]):\n    key = tuple(item)\n    if key in seen:\n        continue\n    seen.add(key)\n    out.append(key)\n    if limit is not None and len(out) >= limit:\n        break\nreturn out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_kway_merge_dedup_and_limit(self):\n        s1 = [(1, \"a\"), (3, \"c\"), (5, \"e\")]\n        s2 = [(2, \"b\"), (3, \"c\"), (4, \"d\")]\n        self.assertEqual(task_func([s1, s2], limit=4), [(1, \"a\"), (2, \"b\"), (3, \"c\"), (4, \"d\")])\n\n    def test_empty_and_zero_limit(self):\n        self.assertEqual(task_func([[(1, \"x\")]], limit=0), [])\n        self.assertEqual(task_func([]), [])"
+  },
+  {
+    "task_id": "IterAlgoV5/3",
+    "libs": [
+      "bisect",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Bucket numeric `values` against `edges` (`e.g. [10, 50, 100]`) and `labels` (`len(labels) == len(edges) + 1`, e.g. `['tiny', 'small', 'med', 'large']`).\nValues equal to a boundary edge `x == edge[i]` go into the RIGHT bucket (i.e. use `bisect.bisect_right`! So `[0, 10]` with edges `[10]` maps `10` -> `labels[1]`).\nRaise `ValueError` if `edges` isn't strictly increasing or `len(labels) != len(edges) + 1`.\nIgnore `None` or `NaN` values; return a dict `{label: count}` containing every label in `labels` (even zero counts).\nYou should write self-contained code starting with:\n```python\nimport bisect\nimport math\n\ndef task_func(values: list, edges: list[float], labels: list[str]):\n```",
+    "code_prompt": "import bisect\nimport math\n\ndef task_func(values: list, edges: list[float], labels: list[str]):",
+    "canonical_solution": "if len(labels) != len(edges) + 1:\n    raise ValueError(\"labels must have length len(edges) + 1\")\nif any(edges[i] >= edges[i + 1] for i in range(len(edges) - 1)):\n    raise ValueError(\"edges must be strictly increasing\")\ncounts = {lbl: 0 for lbl in labels}\nfor v in values:\n    if v is None or isinstance(v, bool):\n        continue\n    fv = float(v)\n    if not math.isfinite(fv):\n        continue\n    idx = bisect.bisect_right(edges, fv)\n    counts[labels[idx]] += 1\nreturn counts",
+    "test": "import math\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_boundary_right_and_zero_buckets(self):\n        res = task_func([5, 10, 50, 120, None, math.nan], [10, 50], [\"low\", \"mid\", \"high\"])\n        self.assertEqual(res, {\"low\": 1, \"mid\": 1, \"high\": 2})\n\n    def test_invalid_edges_raise(self):\n        with self.assertRaises(ValueError):\n            task_func([1], [10, 10], [\"a\", \"b\", \"c\"])\n        with self.assertRaises(ValueError):\n            task_func([1], [10], [\"only_one\"])"
+  },
+  {
+    "task_id": "IterAlgoV5/4",
+    "libs": [
+      "collections",
+      "itertools"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute sliding-window sums and peaks over any single-pass iterable `stream` with window size `w >= 1` using `collections.deque(maxlen=w)` + `itertools.islice`.\nRaise `ValueError` if `w < 1`.\nIf the stream has fewer than `w` items, return `[]`.\nOtherwise return a list of tuples `(window_sum, window_max)` for every contiguous window of size `w`.\nYou should write self-contained code starting with:\n```python\nfrom collections import deque\nfrom itertools import islice\n\ndef task_func(stream, w: int):\n```",
+    "code_prompt": "from collections import deque\nfrom itertools import islice\n\ndef task_func(stream, w: int):",
+    "canonical_solution": "if w < 1:\n    raise ValueError(\"w must be >= 1\")\nit = iter(stream)\nwin = deque(islice(it, w), maxlen=w)\nif len(win) < w:\n    return []\nres = [(sum(win), max(win))]\nfor item in it:\n    win.append(item)\n    res.append((sum(win), max(win)))\nreturn res",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_generator_input(self):\n        gen = (x for x in [1, 4, 2, 5, 3])\n        self.assertEqual(task_func(gen, 3), [(7, 4), (11, 5), (10, 5)])\n\n    def test_short_and_bad_w(self):\n        self.assertEqual(task_func([1, 2], 5), [])\n        with self.assertRaises(ValueError):\n            task_func([1, 2], 0)"
+  },
+  {
+    "task_id": "IterAlgoV5/5",
+    "libs": [
+      "heapq",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Aggregate word frequencies from `texts` (lowercase ASCII words extracted with `[a-z0-9]+`, ignoring `stopwords`).\nReturn the top `k` `(word, count)` pairs sorted by descending `count`, breaking ties alphabetically ascending by `word` (notice naive `heapq.nlargest` breaks ties REVERSE-alphabetically unless sorted properly!).\nRaise `ValueError` if `k < 0`.\nYou should write self-contained code starting with:\n```python\nfrom collections import Counter\nimport re\n\ndef task_func(texts: list[str], k: int = 5, stopwords: set[str] | None = None):\n```",
+    "code_prompt": "from collections import Counter\nimport re\n\ndef task_func(texts: list[str], k: int = 5, stopwords: set[str] | None = None):",
+    "canonical_solution": "if k < 0:\n    raise ValueError(\"k must be >= 0\")\nif k == 0:\n    return []\nstops = {w.lower() for w in (stopwords or ())}\ncounts = Counter()\nfor t in texts:\n    for tok in re.findall(r\"[a-z0-9]+\", t.lower()):\n        if tok not in stops:\n            counts[tok] += 1\nreturn sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:k]",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_tiebreak_alpha_not_reverse(self):\n        res = task_func([\"zebra apple the\", \"mango apple the\"], k=2, stopwords={\"the\"})\n        self.assertEqual(res, [(\"apple\", 2), (\"mango\", 1)])\n\n    def test_zero_and_negative_k(self):\n        self.assertEqual(task_func([\"a\"], k=0), [])\n        with self.assertRaises(ValueError):\n            task_func([\"a\"], k=-1)"
+  },
+  {
+    "task_id": "IterAlgoV5/6",
+    "libs": [
+      "itertools"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find all unique combinations of exact size `r` (`1 <= r <= len(nums)`) from `nums: list[int]` whose sum equals `target`.\nIgnore duplicate combinations by sorting `nums` first and storing sorted `tuple`s in a `set`, then return them sorted lexicographically.\nReturn `[]` if `r <= 0` or `r > len(nums)`.\nYou should write self-contained code starting with:\n```python\nfrom itertools import combinations\n\ndef task_func(nums: list[int], r: int, target: int):\n```",
+    "code_prompt": "from itertools import combinations\n\ndef task_func(nums: list[int], r: int, target: int):",
+    "canonical_solution": "if r <= 0 or r > len(nums):\n    return []\ns_nums = sorted(nums)\nfound = {\n    comb\n    for comb in combinations(s_nums, r)\n    if sum(comb) == target\n}\nreturn sorted(found)",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedup_combinations(self):\n        res = task_func([4, 1, 2, 1, 3], r=3, target=6)\n        self.assertEqual(res, [(1, 1, 4), (1, 2, 3)])\n\n    def test_invalid_r(self):\n        self.assertEqual(task_func([1, 2], r=5, target=3), [])\n        self.assertEqual(task_func([1, 2], r=0, target=0), [])"
+  },
+  {
+    "task_id": "IterAlgoV5/7",
+    "libs": [
+      "bisect"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given step-function breakpoints `points: list[tuple[float, float]]` of `(timestamp, value)` (possibly unsorted, possibly containing duplicate timestamps — keep the LAST value seen for duplicate timestamps when sorting!), evaluate the step function at each query `q` in `queries`.\nFor `q < first_ts`, return `default_val`; otherwise return the `value` of the largest breakpoint `<= q`.\nRaise `ValueError` if `points` is empty.\nReturn `list[float]` aligned with `queries`.\nYou should write self-contained code starting with:\n```python\nimport bisect\n\ndef task_func(points: list[tuple[float, float]], queries: list[float], default_val: float = 0.0):\n```",
+    "code_prompt": "import bisect\n\ndef task_func(points: list[tuple[float, float]], queries: list[float], default_val: float = 0.0):",
+    "canonical_solution": "if not points:\n    raise ValueError(\"points must not be empty\")\nlatest = {}\nfor ts, val in points:\n    latest[float(ts)] = float(val)\nkeys = sorted(latest)\nvals = [latest[k] for k in keys]\nout = []\nfor q in queries:\n    idx = bisect.bisect_right(keys, float(q)) - 1\n    out.append(float(default_val) if idx < 0 else vals[idx])\nreturn out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_unsorted_and_dup_timestamps(self):\n        pts = [(10.0, 2.0), (5.0, 1.0), (10.0, 9.0)]\n        self.assertEqual(task_func(pts, [1.0, 5.0, 7.0, 10.0, 20.0], default_val=-1.0), [-1.0, 1.0, 1.0, 9.0, 9.0])\n\n    def test_empty_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([], [1.0])"
+  },
+  {
+    "task_id": "IterAlgoV5/8",
+    "libs": [
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Simulate an LRU cache with integer `capacity >= 1` over `ops: list[tuple]` where each operation is either `('put', key, val)` or `('get', key)`.\nRecord the result of every `'get'` (`val` or `-1` on miss) in `gets`.\nRaise `ValueError` if `capacity < 1`.\nReturn `{'gets': list, 'final_order_lru_to_mru': list_of_keys}`.\nYou should write self-contained code starting with:\n```python\nfrom collections import OrderedDict\n\ndef task_func(capacity: int, ops: list[tuple]):\n```",
+    "code_prompt": "from collections import OrderedDict\n\ndef task_func(capacity: int, ops: list[tuple]):",
+    "canonical_solution": "if capacity < 1:\n    raise ValueError(\"capacity must be >= 1\")\ncache = OrderedDict()\ngets = []\nfor op in ops:\n    kind = op[0]\n    if kind == \"get\":\n        k = op[1]\n        if k in cache:\n            cache.move_to_end(k)\n            gets.append(cache[k])\n        else:\n            gets.append(-1)\n    elif kind == \"put\":\n        k, v = op[1], op[2]\n        if k in cache:\n            cache.move_to_end(k)\n        cache[k] = v\n        if len(cache) > capacity:\n            cache.popitem(last=False)\nreturn {\"gets\": gets, \"final_order_lru_to_mru\": list(cache.keys())}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_lru_eviction(self):\n        ops = [\n            (\"put\", \"a\", 1),\n            (\"put\", \"b\", 2),\n            (\"get\", \"a\"),\n            (\"put\", \"c\", 3),\n            (\"get\", \"b\"),\n            (\"get\", \"a\"),\n        ]\n        res = task_func(2, ops)\n        self.assertEqual(res[\"gets\"], [1, -1, 1])\n        self.assertEqual(res[\"final_order_lru_to_mru\"], [\"c\", \"a\"])\n\n    def test_invalid_cap(self):\n        with self.assertRaises(ValueError):\n            task_func(0, [])"
+  },
+  {
+    "task_id": "IterAlgoV5/9",
+    "libs": [
+      "statistics",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given `observations: list[tuple[str, float]]` (`(metric_name, val)`), filter out `None`, `bool`, and non-finite floats.\nFor each `metric_name`, compute `count`, `median`, and `stdev` (sample stdev using `statistics.stdev` when `count >= 2`, else `0.0`!).\nReturn a dict `{metric: {'count': int, 'median': float, 'stdev': float}}` sorted by metric key.\nYou should write self-contained code starting with:\n```python\nfrom collections import defaultdict\nimport math\nimport statistics\n\ndef task_func(observations: list[tuple[str, float]]):\n```",
+    "code_prompt": "from collections import defaultdict\nimport math\nimport statistics\n\ndef task_func(observations: list[tuple[str, float]]):",
+    "canonical_solution": "grouped = defaultdict(list)\nfor name, val in observations:\n    if val is None or isinstance(val, bool):\n        continue\n    fv = float(val)\n    if math.isfinite(fv):\n        grouped[name].append(fv)\nout = {}\nfor name in sorted(grouped):\n    vals = grouped[name]\n    out[name] = {\n        \"count\": len(vals),\n        \"median\": float(statistics.median(vals)),\n        \"stdev\": float(statistics.stdev(vals)) if len(vals) >= 2 else 0.0,\n    }\nreturn out",
+    "test": "import math\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_single_item_zero_stdev_and_invalid_skipped(self):\n        obs = [(\"cpu\", 10), (\"cpu\", 30), (\"cpu\", math.nan), (\"mem\", 42), (\"mem\", None)]\n        res = task_func(obs)\n        self.assertEqual(res[\"mem\"], {\"count\": 1, \"median\": 42.0, \"stdev\": 0.0})\n        self.assertEqual(res[\"cpu\"][\"count\"], 2)\n        self.assertAlmostEqual(res[\"cpu\"][\"median\"], 20.0)\n        self.assertAlmostEqual(res[\"cpu\"][\"stdev\"], math.sqrt(200.0))\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {})"
+  },
+  {
+    "task_id": "IterAlgoV5/10",
+    "libs": [
+      "itertools"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a sorted deterministic hyperparameter grid from `param_lists: dict[str, list]` using `sorted(param_lists)` keys and `itertools.product`.\nFilter out any config dict where `max_budget is not None` and `'lr'` in config and `'batch_size'` in config and `(config['lr'] * config['batch_size'] > max_budget)`.\nReturn the surviving configs in the Cartesian iteration order of `sorted(param_lists)` keys with each parameter value list kept in its original order (or `[]` if any list is empty).\nYou should write self-contained code starting with:\n```python\nfrom itertools import product\n\ndef task_func(param_lists: dict[str, list], max_budget: float | None = None):\n```",
+    "code_prompt": "from itertools import product\n\ndef task_func(param_lists: dict[str, list], max_budget: float | None = None):",
+    "canonical_solution": "if not param_lists:\n    return []\nkeys = sorted(param_lists)\nlists = [param_lists[k] for k in keys]\nif any(len(lst) == 0 for lst in lists):\n    return []\ngrid = []\nfor combo in product(*lists):\n    cfg = dict(zip(keys, combo))\n    if (\n        max_budget is not None\n        and \"lr\" in cfg and \"batch_size\" in cfg\n        and (cfg[\"lr\"] * cfg[\"batch_size\"] > max_budget)\n    ):\n        continue\n    grid.append(cfg)\nreturn grid",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_product_and_budget_filter(self):\n        res = task_func({\"lr\": [0.1, 0.5], \"batch_size\": [10, 20]}, max_budget=5.0)\n        self.assertEqual(res, [\n            {\"batch_size\": 10, \"lr\": 0.1},\n            {\"batch_size\": 10, \"lr\": 0.5},\n            {\"batch_size\": 20, \"lr\": 0.1},\n        ])\n\n    def test_empty_dimension(self):\n        self.assertEqual(task_func({\"a\": [1], \"b\": []}), [])\n        self.assertEqual(task_func({}), [])"
+  },
+  {
+    "task_id": "TrapEdgeV5/1",
+    "libs": [
+      "pandas",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build a daily schedule DataFrame starting at `start_date: str` (`YYYY-MM-DD`) for `days: int` days using `datetime` + `timedelta`.\nIf `values` is `None`, generate deterministic linear baseline values `[100.0 + i * 5.0 for i in range(days)]`; otherwise use `[float(v) for v in values]` and raise `ValueError` if `len(values) != days`.\nMake sure `dates` is constructed in BOTH branches (`values is None` and provided) so no `UnboundLocalError` occurs!\nCompute `'rolling_2d_mean'` (min_periods=1).\nReturn a `pandas.DataFrame` with exact columns `['date', 'value', 'rolling_2d_mean']` where `'date'` holds Python `datetime.date` objects.\nYou should write self-contained code starting with:\n```python\nfrom datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(start_date: str = \"2026-01-01\", days: int = 5, values: list[float] | None = None):\n```",
+    "code_prompt": "from datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(start_date: str = \"2026-01-01\", days: int = 5, values: list[float] | None = None):",
+    "canonical_solution": "if days <= 0:\n    raise ValueError(\"days must be > 0\")\nbase = datetime.strptime(start_date, \"%Y-%m-%d\").date()\ndates = [base + timedelta(days=i) for i in range(days)]\nif values is None:\n    vals = [100.0 + i * 5.0 for i in range(days)]\nelse:\n    if len(values) != days:\n        raise ValueError(\"len(values) must equal days\")\n    vals = [float(v) for v in values]\ndf = pd.DataFrame({\"date\": dates, \"value\": vals})\ndf[\"rolling_2d_mean\"] = df[\"value\"].rolling(window=2, min_periods=1).mean()\nreturn df[[\"date\", \"value\", \"rolling_2d_mean\"]]",
+    "test": "from datetime import date\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_both_none_and_custom_values(self):\n        df1 = task_func(\"2026-01-01\", days=3, values=None)\n        self.assertEqual(df1[\"date\"].tolist(), [date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3)])\n        self.assertEqual(df1[\"value\"].tolist(), [100.0, 105.0, 110.0])\n\n        df2 = task_func(\"2026-01-10\", days=3, values=[10, 20, 30])\n        self.assertEqual(df2[\"rolling_2d_mean\"].tolist(), [10.0, 15.0, 25.0])\n\n    def test_mismatched_len_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"2026-01-01\", days=3, values=[1, 2])"
+  },
+  {
+    "task_id": "TrapEdgeV5/2",
+    "libs": [
+      "pandas",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given `anchor_date: str` (`YYYY-MM-DD`), generate a window spanning from `anchor - timedelta(days=lookback)` through `anchor + timedelta(days=lookahead)` inclusive.\nExclude weekends (`dt.weekday() >= 5`) and any date string matching `holidays` (`list[str]` in `YYYY-MM-DD` format).\nReturn a `pandas.DataFrame` with columns `['date', 'weekday_name', 'is_anchor']` where `'date'` contains Python `date` objects sorted chronologically.\nYou should write self-contained code starting with:\n```python\nfrom datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(anchor_date: str, lookback: int = 2, lookahead: int = 2, holidays: list[str] | None = None):\n```",
+    "code_prompt": "from datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(anchor_date: str, lookback: int = 2, lookahead: int = 2, holidays: list[str] | None = None):",
+    "canonical_solution": "anchor = datetime.strptime(anchor_date, \"%Y-%m-%d\").date()\nhol_set = {datetime.strptime(h, \"%Y-%m-%d\").date() for h in (holidays or ())}\nrows = []\nfor offset in range(-lookback, lookahead + 1):\n    cur = anchor + timedelta(days=offset)\n    if cur.weekday() >= 5 or cur in hol_set:\n        continue\n    rows.append({\n        \"date\": cur,\n        \"weekday_name\": cur.strftime(\"%A\"),\n        \"is_anchor\": cur == anchor,\n    })\nreturn pd.DataFrame(rows, columns=[\"date\", \"weekday_name\", \"is_anchor\"])",
+    "test": "from datetime import date\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_window_excludes_weekend_and_holiday(self):\n        # 2026-01-02 is Friday -> Jan 3 Sat, Jan 4 Sun skipped\n        df = task_func(\"2026-01-02\", lookback=1, lookahead=3, holidays=[\"2026-01-01\"])\n        self.assertEqual(df[\"date\"].tolist(), [date(2026, 1, 2), date(2026, 1, 5)])\n        self.assertEqual(df[\"is_anchor\"].tolist(), [True, False])\n\n    def test_all_excluded_empty_schema(self):\n        # 2026-01-03 is Saturday, 2026-01-04 is Sunday\n        df = task_func(\"2026-01-03\", lookback=0, lookahead=1)\n        self.assertTrue(df.empty)\n        self.assertEqual(list(df.columns), [\"date\", \"weekday_name\", \"is_anchor\"])"
+  },
+  {
+    "task_id": "TrapEdgeV5/3",
+    "libs": [
+      "datetime",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Calculate SLA resolution summary for support tickets with `'created_at'` and `'resolved_at'` (`YYYY-MM-DD HH:MM:SS`) and `'priority'` (`'high'` -> 4h SLA, `'normal'` -> 24h SLA).\nSkip rows with invalid/missing timestamps or `resolved_at < created_at`.\nCompute `'elapsed_hours'` (`(resolved - created).total_seconds() / 3600.0`) and `'breached'` (`bool`, `resolved_at > created_at + timedelta(hours=sla_hours)`).\nReturn a `pandas.DataFrame` with exact columns `['ticket_id', 'priority', 'elapsed_hours', 'breached']` sorted by `'ticket_id'`.\nYou should write self-contained code starting with:\n```python\nfrom datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(tickets: pd.DataFrame):\n```",
+    "code_prompt": "from datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(tickets: pd.DataFrame):",
+    "canonical_solution": "sla_map = {\"high\": 4, \"normal\": 24}\nrows = []\nfor row in tickets.itertuples(index=False):\n    try:\n        c = datetime.strptime(str(row.created_at), \"%Y-%m-%d %H:%M:%S\")\n        r = datetime.strptime(str(row.resolved_at), \"%Y-%m-%d %H:%M:%S\")\n    except ValueError:\n        continue\n    if r < c:\n        continue\n    prio = str(row.priority).lower()\n    sla_h = sla_map.get(prio, 24)\n    deadline = c + timedelta(hours=sla_h)\n    elapsed = (r - c).total_seconds() / 3600.0\n    rows.append({\n        \"ticket_id\": row.ticket_id,\n        \"priority\": prio,\n        \"elapsed_hours\": round(elapsed, 4),\n        \"breached\": bool(r > deadline),\n    })\ndf = pd.DataFrame(rows, columns=[\"ticket_id\", \"priority\", \"elapsed_hours\", \"breached\"])\nif df.empty:\n    return df\nreturn df.sort_values(\"ticket_id\").reset_index(drop=True)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_sla_breach_and_bad_rows(self):\n        df_in = pd.DataFrame([\n            {\"ticket_id\": \"T2\", \"priority\": \"high\", \"created_at\": \"2026-01-01 10:00:00\", \"resolved_at\": \"2026-01-01 14:01:00\"},\n            {\"ticket_id\": \"T1\", \"priority\": \"high\", \"created_at\": \"2026-01-01 10:00:00\", \"resolved_at\": \"2026-01-01 14:00:00\"},\n            {\"ticket_id\": \"T3\", \"priority\": \"normal\", \"created_at\": \"2026-01-01 10:00:00\", \"resolved_at\": \"2026-01-01 09:00:00\"},\n        ])\n        out = task_func(df_in)\n        self.assertEqual(out[\"ticket_id\"].tolist(), [\"T1\", \"T2\"])\n        self.assertEqual(out[\"breached\"].tolist(), [False, True])\n\n    def test_empty(self):\n        out = task_func(pd.DataFrame(columns=[\"ticket_id\", \"priority\", \"created_at\", \"resolved_at\"]))\n        self.assertTrue(out.empty)"
+  },
+  {
+    "task_id": "TrapEdgeV5/4",
+    "libs": [
+      "pandas",
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Group click events (`user_id`, `timestamp` in ISO `YYYY-MM-DD HH:MM:SS`) into sessions using `gap_minutes` inactivity threshold via `datetime.timedelta`.\nSort each user's valid timestamps chronologically; start a new session whenever `(cur_ts - prev_ts) > timedelta(minutes=gap_minutes)`.\nDrop malformed timestamps cleanly.\nReturn a `pandas.DataFrame` with exact columns `['user_id', 'session_count', 'event_count']` sorted ascending by `'user_id'`.\nYou should write self-contained code starting with:\n```python\nfrom datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(events: pd.DataFrame, gap_minutes: int = 30):\n```",
+    "code_prompt": "from datetime import datetime, timedelta\nimport pandas as pd\n\ndef task_func(events: pd.DataFrame, gap_minutes: int = 30):",
+    "canonical_solution": "gap = timedelta(minutes=gap_minutes)\nby_user = {}\nfor row in events.itertuples(index=False):\n    try:\n        ts = datetime.strptime(str(row.timestamp), \"%Y-%m-%d %H:%M:%S\")\n    except ValueError:\n        continue\n    by_user.setdefault(row.user_id, []).append(ts)\nrows = []\nfor uid in sorted(by_user):\n    times = sorted(by_user[uid])\n    sessions = 1\n    for i in range(1, len(times)):\n        if (times[i] - times[i - 1]) > gap:\n            sessions += 1\n    rows.append({\"user_id\": uid, \"session_count\": sessions, \"event_count\": len(times)})\nreturn pd.DataFrame(rows, columns=[\"user_id\", \"session_count\", \"event_count\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_boundary_equal_to_gap_stays_same_session(self):\n        df = pd.DataFrame([\n            {\"user_id\": \"u1\", \"timestamp\": \"2026-01-01 10:30:00\"},\n            {\"user_id\": \"u1\", \"timestamp\": \"2026-01-01 10:00:00\"},\n            {\"user_id\": \"u1\", \"timestamp\": \"2026-01-01 11:01:00\"},\n            {\"user_id\": \"u2\", \"timestamp\": \"bad-ts\"},\n        ])\n        out = task_func(df, gap_minutes=30)\n        self.assertEqual(out.to_dict(\"records\"), [{\"user_id\": \"u1\", \"session_count\": 2, \"event_count\": 3}])\n\n    def test_empty(self):\n        out = task_func(pd.DataFrame(columns=[\"user_id\", \"timestamp\"]))\n        self.assertTrue(out.empty)\n        self.assertEqual(list(out.columns), [\"user_id\", \"session_count\", \"event_count\"])"
+  },
+  {
+    "task_id": "TrapEdgeV5/5",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean a mixed-type telemetry DataFrame containing `'sensor'`, `'reading'`, and `'unit'` (`'C'` or `'F'`) columns WITHOUT failing with `ValueError` or `TypeError` when `'reading'` contains strings like `'ERR'`, `'B'`, blanks, or `None`.\nUse `pd.to_numeric(..., errors='coerce')`, keep finite values only, convert `'F'` readings to Celsius via `(f - 32.0) * 5.0 / 9.0`, and leave `'C'` unchanged (ignore unknown units).\nReturn a `pandas.DataFrame` with exact columns `['sensor', 'mean_c', 'valid_count']` sorted ascending by `'sensor'`.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport pandas as pd\n\ndef task_func(telemetry: pd.DataFrame):\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\n\ndef task_func(telemetry: pd.DataFrame):",
+    "canonical_solution": "work = telemetry.copy()\nwork[\"reading\"] = pd.to_numeric(work[\"reading\"], errors=\"coerce\")\nwork = work.loc[\n    np.isfinite(work[\"reading\"]) & work[\"unit\"].isin([\"C\", \"F\"])\n].copy()\ncols = [\"sensor\", \"mean_c\", \"valid_count\"]\nif work.empty:\n    return pd.DataFrame(columns=cols)\nwork[\"temp_c\"] = np.where(\n    work[\"unit\"] == \"F\",\n    (work[\"reading\"] - 32.0) * 5.0 / 9.0,\n    work[\"reading\"],\n)\nout = (\n    work.groupby(\"sensor\", as_index=False, sort=True)\n    .agg(mean_c=(\"temp_c\", \"mean\"), valid_count=(\"temp_c\", \"size\"))\n)\nreturn out[cols]",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_mixed_strings_and_fahrenheit(self):\n        df = pd.DataFrame([\n            {\"sensor\": \"S1\", \"reading\": \"20\", \"unit\": \"C\"},\n            {\"sensor\": \"S1\", \"reading\": \"B\", \"unit\": \"C\"},\n            {\"sensor\": \"S1\", \"reading\": 68, \"unit\": \"F\"},\n            {\"sensor\": \"S2\", \"reading\": 100, \"unit\": \"K\"},\n        ])\n        out = task_func(df)\n        self.assertEqual(out[\"sensor\"].tolist(), [\"S1\"])\n        self.assertAlmostEqual(out.loc[0, \"mean_c\"], 20.0)\n        self.assertEqual(out.loc[0, \"valid_count\"], 2)\n\n    def test_all_bad(self):\n        df = pd.DataFrame([{\"sensor\": \"S1\", \"reading\": \"ERR\", \"unit\": \"C\"}])\n        out = task_func(df)\n        self.assertTrue(out.empty)\n        self.assertEqual(list(out.columns), [\"sensor\", \"mean_c\", \"valid_count\"])"
+  },
+  {
+    "task_id": "TrapEdgeV5/6",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a side-by-side 2-panel comparison figure (`fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))`) for `baseline` and `experiment` numeric sequences.\nFilter non-finite values from each array independently (`np.isfinite`). Raise `ValueError` if either filtered array is empty.\nOn `ax1`, draw a 2-bar chart (`['baseline', 'experiment']`) of sample means with title `'Mean Comparison'`.\nOn `ax2`, draw a boxplot via `ax2.boxplot([b_vals, e_vals])` and set tick labels explicitly with `ax2.set_xticks([1, 2])` and `ax2.set_xticklabels(['baseline', 'experiment'])`.\nCall `plt.show()` and return `(means_dict, [ax1, ax2])` where `means_dict = {'baseline': float, 'experiment': float}`.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(baseline, experiment):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(baseline, experiment):",
+    "canonical_solution": "b = np.asarray(baseline, dtype=float)\ne = np.asarray(experiment, dtype=float)\nb = b[np.isfinite(b)]\ne = e[np.isfinite(e)]\nif b.size == 0 or e.size == 0:\n    raise ValueError(\"Both inputs must contain at least one finite value\")\nmeans = {\"baseline\": float(np.mean(b)), \"experiment\": float(np.mean(e))}\nfig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))\nax1.bar([\"baseline\", \"experiment\"], [means[\"baseline\"], means[\"experiment\"]])\nax1.set_title(\"Mean Comparison\")\nax2.boxplot([b, e])\nax2.set_xticks([1, 2])\nax2.set_xticklabels([\"baseline\", \"experiment\"])\nfig.tight_layout()\nplt.show()\nreturn means, [ax1, ax2]",
+    "test": "import unittest\nfrom unittest.mock import patch\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_two_axes_returned_and_heights(self):\n        with patch(\"matplotlib.pyplot.show\") as mocked_show:\n            means, axes = task_func([10, 20, np.nan], [30, 40])\n        mocked_show.assert_called_once_with()\n        self.assertEqual(len(axes), 2)\n        self.assertIsInstance(axes[0], Axes)\n        self.assertIsInstance(axes[1], Axes)\n        self.assertAlmostEqual(means[\"baseline\"], 15.0)\n        self.assertAlmostEqual(means[\"experiment\"], 35.0)\n        np.testing.assert_allclose([p.get_height() for p in axes[0].patches], [15.0, 35.0])\n        plt.close(axes[0].figure)\n\n    def test_all_nan_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([np.nan], [1.0])"
+  },
+  {
+    "task_id": "TrapEdgeV5/7",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot a normalized probability density histogram (`density=True`) of finite values in `samples` onto a single `matplotlib.axes.Axes` instance with `bins` equal-width bins.\nRaise `ValueError` if fewer than 2 finite values exist or `bins < 1`.\nSet xlabel `'Value'`, ylabel `'Density'`, call `plt.show()`, and return ONLY the `Axes` object (NOT `(fig, ax)`!).\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(samples, bins: int = 10):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(samples, bins: int = 10):",
+    "canonical_solution": "if bins < 1:\n    raise ValueError(\"bins must be >= 1\")\nvals = np.asarray(samples, dtype=float)\nvals = vals[np.isfinite(vals)]\nif vals.size < 2:\n    raise ValueError(\"Need at least two finite values\")\nfig, ax = plt.subplots(figsize=(7, 4))\nax.hist(vals, bins=bins, density=True)\nax.set_xlabel(\"Value\")\nax.set_ylabel(\"Density\")\nfig.tight_layout()\nplt.show()\nreturn ax",
+    "test": "import unittest\nfrom unittest.mock import patch\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_axes_return_type_and_bins(self):\n        with patch(\"matplotlib.pyplot.show\") as mocked:\n            ax = task_func([1, 2, 3, 4, 5, np.inf], bins=4)\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 4)\n        self.assertEqual(ax.get_xlabel(), \"Value\")\n        self.assertEqual(ax.get_ylabel(), \"Density\")\n        mocked.assert_called_once_with()\n        plt.close(ax.figure)\n\n    def test_too_few_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1.0, np.nan], bins=3)"
+  },
+  {
+    "task_id": "TrapEdgeV5/8",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given `x` (1D length N) and `replicates` (2D array shape `(N, M)` where `M >= 1`), compute row-wise mean and sample standard deviation (`ddof=1` if `M > 1` else `0`).\nRaise `ValueError` if `replicates.ndim != 2` or `len(x) != replicates.shape[0]` or `replicates.shape[1] == 0`.\nPlot `ax.errorbar(x, means, yerr=stds, marker='o')`, set title `'Replicate Summary'`, call `plt.show()`, and return `(means, stds, ax)`.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, replicates):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(x, replicates):",
+    "canonical_solution": "xa = np.asarray(x, dtype=float)\nrep = np.asarray(replicates, dtype=float)\nif rep.ndim != 2 or rep.shape[1] == 0 or xa.ndim != 1 or xa.shape[0] != rep.shape[0]:\n    raise ValueError(\"Invalid dimensions for x and replicates\")\nmeans = np.mean(rep, axis=1)\nstds = np.std(rep, axis=1, ddof=1) if rep.shape[1] > 1 else np.zeros(rep.shape[0], dtype=float)\nfig, ax = plt.subplots(figsize=(7, 4))\nax.errorbar(xa, means, yerr=stds, marker=\"o\")\nax.set_title(\"Replicate Summary\")\nfig.tight_layout()\nplt.show()\nreturn means, stds, ax",
+    "test": "import unittest\nfrom unittest.mock import patch\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_single_and_multi_replicate(self):\n        with patch(\"matplotlib.pyplot.show\") as mocked:\n            m, s, ax = task_func([1, 2], [[10, 14], [20, 20]])\n        mocked.assert_called_once_with()\n        self.assertIsInstance(ax, Axes)\n        np.testing.assert_allclose(m, [12.0, 20.0])\n        np.testing.assert_allclose(s, [np.std([10, 14], ddof=1), 0.0])\n        plt.close(ax.figure)\n\n        with patch(\"matplotlib.pyplot.show\"):\n            m2, s2, ax2 = task_func([1, 2], [[5], [7]])\n        np.testing.assert_allclose(s2, [0.0, 0.0])\n        plt.close(ax2.figure)\n\n    def test_shape_mismatch(self):\n        with self.assertRaises(ValueError):\n            task_func([1, 2], [[1, 2]])"
+  },
+  {
+    "task_id": "TrapEdgeV5/9",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a bar chart sorting categories by count descending (breaking ties alphabetically by category name!).\nRaise `ValueError` if `counts` is empty or contains negative numbers or all counts sum to `0`.\nPlot bars in sorted order (`ax.bar(sorted_cats, sorted_vals)`), set ylabel `'Count'`, and return `(sorted_cats, cumulative_pcts, ax)` where `cumulative_pcts` is a 1D NumPy array of `100.0 * np.cumsum(sorted_vals) / np.sum(sorted_vals)`.\nCall `plt.show()`.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(counts: dict[str, float]):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(counts: dict[str, float]):",
+    "canonical_solution": "if not counts:\n    raise ValueError(\"counts must not be empty\")\nif any(v < 0 for v in counts.values()):\n    raise ValueError(\"counts must be non-negative\")\ntotal = float(sum(counts.values()))\nif total <= 0:\n    raise ValueError(\"total count must be positive\")\nordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))\ncats = [k for k, _ in ordered]\nvals = np.asarray([float(v) for _, v in ordered], dtype=float)\ncum_pct = 100.0 * np.cumsum(vals) / total\nfig, ax = plt.subplots(figsize=(8, 4))\nax.bar(cats, vals)\nax.set_ylabel(\"Count\")\nfig.tight_layout()\nplt.show()\nreturn cats, cum_pct, ax",
+    "test": "import unittest\nfrom unittest.mock import patch\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_pareto_order_and_cum_pct(self):\n        with patch(\"matplotlib.pyplot.show\") as mocked:\n            cats, pct, ax = task_func({\"b\": 25, \"a\": 25, \"c\": 50})\n        mocked.assert_called_once_with()\n        self.assertEqual(cats, [\"c\", \"a\", \"b\"])\n        np.testing.assert_allclose(pct, [50.0, 75.0, 100.0])\n        self.assertIsInstance(ax, Axes)\n        np.testing.assert_allclose([p.get_height() for p in ax.patches], [50.0, 25.0, 25.0])\n        plt.close(ax.figure)\n\n    def test_invalid_inputs(self):\n        with self.assertRaises(ValueError):\n            task_func({\"x\": 0})\n        with self.assertRaises(ValueError):\n            task_func({\"x\": -1})"
+  },
+  {
+    "task_id": "TrapEdgeV5/10",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Render a confusion/correlation 2D matrix `mat` using `ax.imshow(arr, aspect='auto')` with a colorbar (`fig.colorbar(im, ax=ax)`), optional `labels` (`len(labels) == arr.shape[0] == arr.shape[1]`), and numeric cell labels (`ax.text(j, i, f\"{arr[i, j]:.2f}\", ...)`).\nRaise `ValueError` if `mat` is not a non-empty 2D array or if `labels` is provided with mismatched length.\nCall `plt.show()` and return `(row_sums, ax)` where `row_sums` is 1D float NumPy array.\nYou should write self-contained code starting with:\n```python\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(mat, labels: list[str] | None = None):\n```",
+    "code_prompt": "import numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(mat, labels: list[str] | None = None):",
+    "canonical_solution": "arr = np.asarray(mat, dtype=float)\nif arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:\n    raise ValueError(\"mat must be a non-empty 2D array\")\nif labels is not None and (len(labels) != arr.shape[0] or len(labels) != arr.shape[1]):\n    raise ValueError(\"labels length must match square matrix dimensions\")\nrow_sums = np.sum(arr, axis=1)\nfig, ax = plt.subplots(figsize=(6, 5))\nim = ax.imshow(arr, aspect=\"auto\")\nfig.colorbar(im, ax=ax)\nfor i in range(arr.shape[0]):\n    for j in range(arr.shape[1]):\n        ax.text(j, i, f\"{arr[i, j]:.2f}\", ha=\"center\", va=\"center\")\nif labels is not None:\n    ticks = np.arange(len(labels))\n    ax.set_xticks(ticks)\n    ax.set_xticklabels(labels)\n    ax.set_yticks(ticks)\n    ax.set_yticklabels(labels)\nfig.tight_layout()\nplt.show()\nreturn row_sums, ax",
+    "test": "import unittest\nfrom unittest.mock import patch\nimport numpy as np\nimport matplotlib.pyplot as plt\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_heatmap_matrix(self):\n        with patch(\"matplotlib.pyplot.show\") as mocked:\n            rsums, ax = task_func([[1, 2], [3, 4]], labels=[\"A\", \"B\"])\n        mocked.assert_called_once_with()\n        self.assertIsInstance(ax, Axes)\n        np.testing.assert_allclose(rsums, [3.0, 7.0])\n        self.assertEqual(len(ax.texts), 4)\n        self.assertEqual([t.get_text() for t in ax.get_xticklabels()], [\"A\", \"B\"])\n        plt.close(ax.figure)\n\n    def test_bad_dims_or_labels(self):\n        with self.assertRaises(ValueError):\n            task_func([1, 2, 3])\n        with self.assertRaises(ValueError):\n            task_func([[1, 2], [3, 4]], labels=[\"A\"])"
   }
 ]

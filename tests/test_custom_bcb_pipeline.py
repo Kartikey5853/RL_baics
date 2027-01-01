@@ -122,8 +122,13 @@ class TestCustomBCBPipeline(unittest.TestCase):
     def test_load_multi_json_and_raw_dataset_and_merge(self) -> None:
         raw_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw.json")
         tasks = calib.load_multi_json(raw_path)
-        self.assertEqual(len(tasks), 480)
+        self.assertEqual(len(tasks), 540)
         self.assertEqual(len({t["task_id"] for t in tasks}), len(tasks))
+
+        v5_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw_v5.json")
+        self.assertTrue(os.path.isfile(v5_path))
+        v5_tasks = calib.load_multi_json(v5_path)
+        self.assertEqual(len(v5_tasks), 60)
 
         nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_bcb_full_rl.ipynb")
         self.assertTrue(os.path.isfile(nb_path))
