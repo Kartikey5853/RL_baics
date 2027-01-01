@@ -133,6 +133,15 @@ class TestCustomBCBPipeline(unittest.TestCase):
         self.assertTrue(os.path.isfile(v6_path))
         self.assertEqual(len(calib.load_multi_json(v6_path)), 100)
 
+        seed_path = os.path.join(ROOT_DIR, "data", "custom_bcb_seed_goldilocks.jsonl")
+        rem_path = os.path.join(ROOT_DIR, "data", "custom_bcb_remaining_k8.json")
+        self.assertTrue(os.path.isfile(seed_path) and os.path.isfile(rem_path))
+        seed_rows = [json.loads(ln) for ln in open(seed_path, encoding="utf-8") if ln.strip()]
+        rem_rows = calib.load_multi_json(rem_path)
+        self.assertEqual(len(seed_rows), 265)
+        self.assertEqual(len(rem_rows), 175)
+        self.assertEqual(len({r["task_id"] for r in seed_rows} & {r["task_id"] for r in rem_rows}), 0)
+
         nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_bcb_full_rl.ipynb")
         self.assertTrue(os.path.isfile(nb_path))
         with open(nb_path, encoding="utf-8") as fh:
