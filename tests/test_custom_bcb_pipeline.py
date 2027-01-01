@@ -122,8 +122,29 @@ class TestCustomBCBPipeline(unittest.TestCase):
     def test_load_multi_json_and_raw_dataset_and_merge(self) -> None:
         raw_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw.json")
         tasks = calib.load_multi_json(raw_path)
-        self.assertEqual(len(tasks), 240)
+        self.assertEqual(len(tasks), 480)
         self.assertEqual(len({t["task_id"] for t in tasks}), len(tasks))
+
+        nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_bcb_full_rl.ipynb")
+        self.assertTrue(os.path.isfile(nb_path))
+        with open(nb_path, encoding="utf-8") as fh:
+            nb = json.load(fh)
+        self.assertEqual(nb.get("nbformat"), 4)
+        code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+        self.assertEqual(len(code_cells), 6)
+        import ast
+        for idx, cell in enumerate(code_cells):
+            ast.parse("".join(cell["source"]), filename=f"full_rl_cell_{idx}")
+        full_src = "\n".join("".join(c["source"]) for c in code_cells)
+        for marker in (
+            "14_eval_bcb_parallel.py",
+            "12_calibrate_custom_bcb.py",
+            "13_train_grpo_bcb.py",
+            "--train-file",
+            "custom_bcb_goldilocks_train.jsonl",
+            "final_adapter",
+        ):
+            self.assertIn(marker, full_src)
 
         multi_path = os.path.join(self.tmpdir, "multi.json")
         with open(multi_path, "w", encoding="utf-8") as fh:
