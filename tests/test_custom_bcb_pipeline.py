@@ -142,6 +142,13 @@ class TestCustomBCBPipeline(unittest.TestCase):
         self.assertEqual(len(rem_rows), 175)
         self.assertEqual(len({r["task_id"] for r in seed_rows} & {r["task_id"] for r in rem_rows}), 0)
 
+        gold_file = os.path.join(ROOT_DIR, "data", "custom_bcb_goldilocks_train.jsonl")
+        self.assertTrue(os.path.isfile(gold_file))
+        with open(gold_file, encoding="utf-8") as fh:
+            g_rows = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertEqual(len(g_rows), 361)
+        self.assertEqual(len({r["task_id"] for r in g_rows}), 361)
+
         nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_bcb_full_rl.ipynb")
         self.assertTrue(os.path.isfile(nb_path))
         with open(nb_path, encoding="utf-8") as fh:
