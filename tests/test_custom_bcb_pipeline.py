@@ -122,13 +122,16 @@ class TestCustomBCBPipeline(unittest.TestCase):
     def test_load_multi_json_and_raw_dataset_and_merge(self) -> None:
         raw_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw.json")
         tasks = calib.load_multi_json(raw_path)
-        self.assertEqual(len(tasks), 540)
+        self.assertEqual(len(tasks), 640)
         self.assertEqual(len({t["task_id"] for t in tasks}), len(tasks))
 
         v5_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw_v5.json")
         self.assertTrue(os.path.isfile(v5_path))
-        v5_tasks = calib.load_multi_json(v5_path)
-        self.assertEqual(len(v5_tasks), 60)
+        self.assertEqual(len(calib.load_multi_json(v5_path)), 60)
+
+        v6_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw_v6.json")
+        self.assertTrue(os.path.isfile(v6_path))
+        self.assertEqual(len(calib.load_multi_json(v6_path)), 100)
 
         nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_bcb_full_rl.ipynb")
         self.assertTrue(os.path.isfile(nb_path))
@@ -145,8 +148,10 @@ class TestCustomBCBPipeline(unittest.TestCase):
             "14_eval_bcb_parallel.py",
             "12_calibrate_custom_bcb.py",
             "13_train_grpo_bcb.py",
+            "K_ROLLOUTS = 8",
             "--train-file",
             "custom_bcb_goldilocks_train.jsonl",
+            "custom_bcb_verified_pool.jsonl",
             "final_adapter",
         ):
             self.assertIn(marker, full_src)
