@@ -18,6 +18,7 @@ import sys
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import torch
 from datasets import load_dataset
@@ -135,9 +136,16 @@ def summarize_and_merge(
     cats = Counter(r["status"] for r in rows)
     avg_tok = sum(r["gen_tokens"] for r in rows) / max(1, n)
     trunc = sum(1 for r in rows if r["hit_token_limit"])
+    eval_k = max((int(r.get("k", 1)) for r in rows), default=1)
+    has_two_turn = any("turn1_passed" in r for r in rows)
+    t1_passed = sum(1 for r in rows if r.get("turn1_passed", r["passed"]))
 
     print(f"\n=== BigCodeBench-Instruct Summary ({tag}) ===")
-    print(f"Pass@1    : {passed}/{n} ({100.0 * passed / max(1, n):.1f}%)")
+    if has_two_turn:
+        print(f"Turn-1 Pass@1: {t1_passed}/{n} ({100.0 * t1_passed / max(1, n):.1f}%)")
+        print(f"2-Turn Pass@1: {passed}/{n} ({100.0 * passed / max(1, n):.1f}%) [+{passed - t1_passed} repaired]")
+    else:
+        print(f"Pass@{eval_k}    : {passed}/{n} ({100.0 * passed / max(1, n):.1f}%)")
     print(f"Avg tokens: {avg_tok:.1f} | Truncated@{max_new_tokens}: {trunc}/{n}")
     for k, v in cats.most_common():
         print(f"  {k:<26} {v:>4} ({100.0 * v / max(1, n):.1f}%)")
@@ -177,9 +185,86 @@ def summarize_and_merge(
         gained = [k for k in shared if not before_map[k]["passed"] and by_tid[k]["passed"]]
         lost = [k for k in shared if before_map[k]["passed"] and not by_tid[k]["passed"]]
         print(f"\nBefore vs After ({len(shared)} shared):")
-        print(f"  Pass@1: {bp}/{len(shared)} ({100*bp/len(shared):.1f}%) -> {ap}/{len(shared)} ({100*ap/len(shared):.1f}%) [{ap-bp:+d}]")
+        if has_two_turn:
+            t1s = sum(int(by_tid[k].get("turn1_passed", by_tid[k]["passed"])) for k in shared)
+            print(f"  Turn-1: {bp}/{len(shared)} ({100*bp/len(shared):.1f}%) -> {t1s}/{len(shared)} ({100*t1s/len(shared):.1f}%) [{t1s-bp:+d}]")
+            print(f"  2-Turn: {bp}/{len(shared)} ({100*bp/len(shared):.1f}%) -> {ap}/{len(shared)} ({100*ap/len(shared):.1f}%) [{ap-bp:+d}]")
+        else:
+            print(f"  Pass@{eval_k}: {bp}/{len(shared)} ({100*bp/len(shared):.1f}%) -> {ap}/{len(shared)} ({100*ap/len(shared):.1f}%) [{ap-bp:+d}]")
         print(f"  Flips : +{len(gained)} gained / -{len(lost)} regressed")
     print(f"Saved report -> {report_path}")
+
+
+def _extract_gen_stats(gen_ids: torch.Tensor, tokenizer: Any, max_new_tokens: int) -> tuple[str, int, bool]:
+    eos_id = tokenizer.eos_token_id
+    pad_id = tokenizer.pad_token_id
+    eos_hits = (gen_ids == eos_id).nonzero(as_tuple=True)[0]
+    if len(eos_hits) > 0:
+        n_tok = int(eos_hits[0].item()) + 1
+    elif pad_id is not None:
+        n_tok = int((gen_ids != pad_id).sum().item())
+    else:
+        n_tok = int(len(gen_ids))
+    hit_limit = len(eos_hits) == 0 and n_tok >= max_new_tokens
+    comp = tokenizer.decode(gen_ids, skip_special_tokens=True)
+    return comp, n_tok, hit_limit
+
+
+def build_repair_feedback_prompt(
+    status: str,
+    error_msg: str,
+    repair_mode: str = "blind_assertions",
+) -> str:
+    """Format Docker-free subprocess execution feedback for Turn-2 self-repair."""
+    if repair_mode == "blind_assertions" and status == "assertion_error":
+        return (
+            "Your previous solution failed hidden unit test assertions (`status=assertion_error`). "
+            "Re-read the prompt carefully: check exact return types/tuple structure, sorting, "
+            "edge-case validation / ValueError exceptions, DataFrame columns/index rules, and plot labels. "
+            "Output ONLY the complete corrected Python implementation inside one ```python code block."
+        )
+    tail = (error_msg or status or "Execution failed").strip()[-600:]
+    return (
+        f"Your previous solution failed execution in Python (`status={status}`).\n"
+        f"Execution error:\n```\n{tail}\n```\n"
+        "Fix the root cause (including any missing imports or invalid edge cases) and output ONLY the "
+        "complete corrected Python implementation inside one ```python code block."
+    )
+
+
+def _grade_multi_rollouts(
+    comps: list[str],
+    hits: list[bool],
+    toks: list[int],
+    task: dict,
+    timeout_s: float,
+) -> dict:
+    statuses: list[str] = []
+    preps: list[str] = []
+    errs: list[str] = []
+    sols: list[str] = []
+    for comp, hit, n_tok in zip(comps, hits, toks):
+        row = _grade_eval_completion(comp, task, hit, n_tok, timeout_s)
+        statuses.append(row["status"])
+        preps.append(row["prep_status"])
+        errs.append(row["error"])
+        sols.append(row["solution"])
+    passes = sum(1 for st in statuses if st == "passed")
+    first_pass_idx = next((i for i, st in enumerate(statuses) if st == "passed"), 0)
+    return {
+        "task_id": task["task_id"],
+        "libs": task["libs"],
+        "passed": passes > 0,
+        "passes": passes,
+        "k": len(comps),
+        "status": "passed" if passes > 0 else statuses[0],
+        "prep_status": preps[first_pass_idx],
+        "hit_token_limit": any(hits),
+        "gen_tokens": round(sum(toks) / max(1, len(toks)), 1),
+        "rollout_statuses": statuses,
+        "error": "" if passes > 0 else errs[0],
+        "solution": sols[first_pass_idx],
+    }
 
 
 def _grade_eval_completion(
@@ -220,6 +305,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--batch-size", type=int, default=4, help="Prompts to generate in parallel per GPU step")
     parser.add_argument("--eval-workers", type=int, default=2, help="Parallel CPU subprocesses overlapping GPU gen")
+    parser.add_argument("--k", type=int, default=1, help="Rollouts per task (1=greedy Pass@1; >1=sampling Pass@k)")
+    parser.add_argument("--max-turns", type=int, default=1, help="1=single-shot; 2=Docker-free sandbox self-repair")
+    parser.add_argument(
+        "--repair-mode",
+        choices=["blind_assertions", "full_traceback"],
+        default="blind_assertions",
+        help="Feedback policy for Turn-2 self-repair",
+    )
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--timeout", type=float, default=12.0)
     parser.add_argument("--shard", type=int, default=0)
@@ -228,6 +321,9 @@ def main() -> None:
     parser.add_argument("--merge", action="store_true")
     parser.add_argument("--before", default=None, help="Optional baseline JSONL for before-vs-after diff on --merge")
     args = parser.parse_args()
+
+    if args.k > 1 and args.max_turns > 1:
+        raise SystemExit("Use either --k > 1 (Pass@k) or --max-turns 2 (2-turn repair), not both together.")
 
     os.makedirs(args.out_dir, exist_ok=True)
     if args.prepare:
@@ -273,74 +369,163 @@ def main() -> None:
     )
 
     sp = shard_path(args.out_dir, args.tag, args.shard)
-    passed, done, t0 = 0, 0, time.monotonic()
     bs = max(1, args.batch_size)
     max_pending = max(4, bs * 2)
+    t0 = time.monotonic()
 
-    with open(sp, "w", encoding="utf-8") as fh, ThreadPoolExecutor(max_workers=max(1, args.eval_workers)) as pool:
-        pending: deque = deque()
+    if args.max_turns == 1:
+        passed, done = 0, 0
+        with open(sp, "w", encoding="utf-8") as fh, ThreadPoolExecutor(max_workers=max(1, args.eval_workers)) as pool:
+            pending: deque = deque()
 
-        def _drain_one(wait: bool) -> bool:
-            nonlocal passed, done
-            if not pending:
-                return False
-            if not wait and not pending[0].done():
-                return False
-            row = pending.popleft().result()
-            done += 1
-            if row["passed"]:
-                passed += 1
-            fh.write(json.dumps(row) + "\n")
-            fh.flush()
-            if done % 10 == 0 or done == len(tasks):
-                print(
-                    f"[Shard {args.shard}] {done}/{len(tasks)} | passed={passed}/{done} | {time.monotonic()-t0:.0f}s",
-                    flush=True,
-                )
-            return True
+            def _drain_one(wait: bool) -> bool:
+                nonlocal passed, done
+                if not pending:
+                    return False
+                if not wait and not pending[0].done():
+                    return False
+                row = pending.popleft().result()
+                done += 1
+                if row["passed"]:
+                    passed += 1
+                fh.write(json.dumps(row) + "\n")
+                fh.flush()
+                if done % 10 == 0 or done == len(tasks):
+                    print(
+                        f"[Shard {args.shard}] {done}/{len(tasks)} | passed={passed}/{done} | {time.monotonic()-t0:.0f}s",
+                        flush=True,
+                    )
+                return True
 
-        for start in range(0, len(tasks), bs):
-            while len(pending) >= max_pending:
-                _drain_one(wait=True)
-            chunk = tasks[start : start + bs]
-            prompt_strs = [
-                tokenizer.apply_chat_template(
-                    [{"role": "user", "content": build_instruct_chat_prompt(t["instruct_prompt"])}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-                for t in chunk
-            ]
-            inputs = tokenizer(prompt_strs, return_tensors="pt", padding=True).to(model.device)
-            p_len = inputs["input_ids"].shape[1]
+            for start in range(0, len(tasks), bs):
+                while len(pending) >= max_pending:
+                    _drain_one(wait=True)
+                chunk = tasks[start : start + bs]
+                prompt_strs = [
+                    tokenizer.apply_chat_template(
+                        [{"role": "user", "content": build_instruct_chat_prompt(t["instruct_prompt"])}],
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                    for t in chunk
+                ]
+                inputs = tokenizer(prompt_strs, return_tensors="pt", padding=True).to(model.device)
+                p_len = inputs["input_ids"].shape[1]
 
-            with torch.no_grad():
-                outs = model.generate(
+                gen_kwargs = {
                     **inputs,
-                    max_new_tokens=args.max_new_tokens,
-                    do_sample=False,
-                    pad_token_id=tokenizer.pad_token_id,
-                    eos_token_id=tokenizer.eos_token_id,
-                )
-
-            for row_idx, task in enumerate(chunk):
-                gen_ids = outs[row_idx][p_len:]
-                eos_hits = (gen_ids == tokenizer.eos_token_id).nonzero(as_tuple=True)[0]
-                if len(eos_hits) > 0:
-                    n_tok = int(eos_hits[0].item()) + 1
-                elif tokenizer.pad_token_id is not None:
-                    n_tok = int((gen_ids != tokenizer.pad_token_id).sum().item())
+                    "max_new_tokens": args.max_new_tokens,
+                    "pad_token_id": tokenizer.pad_token_id,
+                    "eos_token_id": tokenizer.eos_token_id,
+                }
+                if args.k > 1:
+                    gen_kwargs.update({"do_sample": True, "temperature": 0.8, "top_p": 0.95, "num_return_sequences": args.k})
                 else:
-                    n_tok = int(len(gen_ids))
-                hit_limit = len(eos_hits) == 0 and n_tok >= args.max_new_tokens
-                comp = tokenizer.decode(gen_ids, skip_special_tokens=True)
-                pending.append(pool.submit(_grade_eval_completion, comp, task, hit_limit, n_tok, args.timeout))
+                    gen_kwargs["do_sample"] = False
 
-            while _drain_one(wait=False):
-                pass
+                with torch.no_grad():
+                    outs = model.generate(**gen_kwargs)
 
-        while pending:
-            _drain_one(wait=True)
+                for row_idx, task in enumerate(chunk):
+                    if args.k > 1:
+                        seqs = outs[row_idx * args.k : (row_idx + 1) * args.k]
+                        parsed = [_extract_gen_stats(seq[p_len:], tokenizer, args.max_new_tokens) for seq in seqs]
+                        comps = [x[0] for x in parsed]
+                        toks = [x[1] for x in parsed]
+                        hits = [x[2] for x in parsed]
+                        pending.append(pool.submit(_grade_multi_rollouts, comps, hits, toks, task, args.timeout))
+                    else:
+                        comp, n_tok, hit_limit = _extract_gen_stats(outs[row_idx][p_len:], tokenizer, args.max_new_tokens)
+                        pending.append(pool.submit(_grade_eval_completion, comp, task, hit_limit, n_tok, args.timeout))
+
+                while _drain_one(wait=False):
+                    pass
+
+            while pending:
+                _drain_one(wait=True)
+    else:
+        # 2-Turn Docker-free execution self-repair
+        turn1_records: list[dict] = []
+        with ThreadPoolExecutor(max_workers=max(1, args.eval_workers)) as pool:
+            for start in range(0, len(tasks), bs):
+                chunk = tasks[start : start + bs]
+                prompt_strs = [
+                    tokenizer.apply_chat_template(
+                        [{"role": "user", "content": build_instruct_chat_prompt(t["instruct_prompt"])}],
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                    for t in chunk
+                ]
+                inputs = tokenizer(prompt_strs, return_tensors="pt", padding=True).to(model.device)
+                p_len = inputs["input_ids"].shape[1]
+                with torch.no_grad():
+                    outs = model.generate(
+                        **inputs,
+                        max_new_tokens=args.max_new_tokens,
+                        do_sample=False,
+                        pad_token_id=tokenizer.pad_token_id,
+                        eos_token_id=tokenizer.eos_token_id,
+                    )
+                futs = []
+                comps_t1 = []
+                for row_idx, task in enumerate(chunk):
+                    comp, n_tok, hit_limit = _extract_gen_stats(outs[row_idx][p_len:], tokenizer, args.max_new_tokens)
+                    comps_t1.append(comp)
+                    futs.append(pool.submit(_grade_eval_completion, comp, task, hit_limit, n_tok, args.timeout))
+                for task, comp1, fut in zip(chunk, comps_t1, futs):
+                    row1 = fut.result()
+                    turn1_records.append({"task": task, "comp1": comp1, "row": row1})
+
+            t1_ok = sum(1 for rec in turn1_records if rec["row"]["passed"])
+            print(f"[Shard {args.shard}] Turn-1 done: {t1_ok}/{len(turn1_records)} | {time.monotonic()-t0:.0f}s", flush=True)
+
+            fail_indices = [i for i, rec in enumerate(turn1_records) if not rec["row"]["passed"]]
+            for start in range(0, len(fail_indices), bs):
+                batch_idx = fail_indices[start : start + bs]
+                t2_prompts = []
+                for idx in batch_idx:
+                    rec = turn1_records[idx]
+                    r1 = rec["row"]
+                    msgs = [
+                        {"role": "user", "content": build_instruct_chat_prompt(rec["task"]["instruct_prompt"])},
+                        {"role": "assistant", "content": rec["comp1"]},
+                        {"role": "user", "content": build_repair_feedback_prompt(r1["status"], r1["error"], args.repair_mode)},
+                    ]
+                    t2_prompts.append(tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True))
+                inputs = tokenizer(t2_prompts, return_tensors="pt", padding=True).to(model.device)
+                p_len = inputs["input_ids"].shape[1]
+                with torch.no_grad():
+                    outs = model.generate(
+                        **inputs,
+                        max_new_tokens=args.max_new_tokens,
+                        do_sample=False,
+                        pad_token_id=tokenizer.pad_token_id,
+                        eos_token_id=tokenizer.eos_token_id,
+                    )
+                futs = []
+                for row_idx, idx in enumerate(batch_idx):
+                    comp2, n_tok2, hit2 = _extract_gen_stats(outs[row_idx][p_len:], tokenizer, args.max_new_tokens)
+                    futs.append((idx, pool.submit(_grade_eval_completion, comp2, turn1_records[idx]["task"], hit2, n_tok2, args.timeout)))
+                for idx, fut in futs:
+                    r1 = turn1_records[idx]["row"]
+                    r2 = fut.result()
+                    turn1_records[idx]["row"] = {
+                        **r2,
+                        "turn1_passed": False,
+                        "turn1_status": r1["status"],
+                        "turn1_gen_tokens": r1["gen_tokens"],
+                        "turns_used": 2,
+                    }
+
+        with open(sp, "w", encoding="utf-8") as fh:
+            for rec in turn1_records:
+                row = rec["row"]
+                if "turn1_passed" not in row:
+                    row = {**row, "turn1_passed": True, "turn1_status": "passed", "turn1_gen_tokens": row["gen_tokens"], "turns_used": 1}
+                fh.write(json.dumps(row) + "\n")
+        t2_ok = sum(1 for rec in turn1_records if rec["row"]["passed"])
+        print(f"[Shard {args.shard}] Turn-2 done: {t2_ok}/{len(turn1_records)} | {time.monotonic()-t0:.0f}s", flush=True)
 
     if args.num_shards == 1:
         summarize_and_merge(

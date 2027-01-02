@@ -471,6 +471,182 @@ class TestCustomBCBPipeline(unittest.TestCase):
                 continue
             ast.parse("".join(lines), filename=f"stage2_cell_{idx}")
 
+    def test_sft_warmup_multi_input_exclude_and_two_turn_eval(self) -> None:
+        import ast
+        from unittest.mock import MagicMock, patch
+        import torch
+
+        # 1. Multi-input loading + exclude filtering in 12_calibrate_custom_bcb.py
+        f1 = os.path.join(self.tmpdir, "part1.json")
+        f2 = os.path.join(self.tmpdir, "part2.json")
+        ex = os.path.join(self.tmpdir, "ex.jsonl")
+        t1 = {
+            "task_id": "M/1", "libs": ["math"], "entry_point": "task_func",
+            "instruct_prompt": "Return x + 1", "code_prompt": "def task_func(x):",
+            "canonical_solution": "    return x + 1",
+            "test": "import unittest\nclass TestCases(unittest.TestCase):\n    def test_a(self): self.assertEqual(task_func(2), 3)\n    def test_b(self): self.assertEqual(task_func(0), 1)\n",
+        }
+        t2 = {
+            "task_id": "M/2", "libs": ["math"], "entry_point": "task_func",
+            "instruct_prompt": "Return x * 3", "code_prompt": "def task_func(x):",
+            "canonical_solution": "    return x * 3",
+            "test": "import unittest\nclass TestCases(unittest.TestCase):\n    def test_a(self): self.assertEqual(task_func(2), 6)\n    def test_b(self): self.assertEqual(task_func(0), 0)\n",
+        }
+        with open(f1, "w") as fh:
+            json.dump([t1], fh)
+        with open(f2, "w") as fh:
+            json.dump([t2], fh)
+        with open(ex, "w") as fh:
+            fh.write(json.dumps({"task_id": "M/1"}) + "\n")
+
+        loaded = calib.load_multi_json([f1, f2])
+        self.assertEqual([t["task_id"] for t in loaded], ["M/1", "M/2"])
+        excluded = calib.load_excluded_task_ids([ex])
+        self.assertEqual(excluded, {"M/1"})
+
+        # 2. SFT warmup verification, label masking, and collator padding
+        sft_path = os.path.join(ROOT_DIR, "scripts", "15_sft_warmup_bcb.py")
+        spec = importlib.util.spec_from_file_location("sft_warmup_mod", sft_path)
+        sft_mod = importlib.util.module_from_spec(spec)
+        sys.modules["sft_warmup_mod"] = sft_mod
+        spec.loader.exec_module(sft_mod)
+
+        cache_p = os.path.join(self.tmpdir, "sft_cache.jsonl")
+        with patch.object(sft_mod.calib_mod, "load_eval_fingerprints", return_value=([], set())):
+            examples = sft_mod.build_clean_sft_examples(
+                inputs=[f1, f2], cache_path=cache_p, exclude_paths=[ex],
+                replay_path=None, max_replay=0, workers=1, skip_verify=False,
+            )
+        self.assertEqual([e["task_id"] for e in examples], ["M/2"])
+
+        class _MockSftTok:
+            pad_token_id = 0
+            def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=False):
+                return "|".join(f"{m['role']}:{m['content']}" for m in msgs) + ("|" if add_generation_prompt else "")
+            def __call__(self, text, add_special_tokens=False):
+                return {"input_ids": [ord(c) for c in text]}
+
+        ds = sft_mod.SftCodeDataset(examples, _MockSftTok(), max_seq_len=512)
+        self.assertEqual(len(ds), 1)
+        item = ds[0]
+        self.assertTrue(any(v == -100 for v in item["labels"]))
+        self.assertTrue(any(v != -100 for v in item["labels"]))
+        batch = sft_mod.SftDataCollator(pad_token_id=0)([item, {"input_ids": [5, 6], "attention_mask": [1, 1], "labels": [-100, 6]}])
+        self.assertEqual(batch["input_ids"].shape[0], 2)
+        self.assertEqual(int(batch["labels"][1, -1].item()), -100)
+
+        # 3. 2-Turn Docker-free repair & Pass@k in 14_eval_bcb_parallel.py
+        eval_path = os.path.join(ROOT_DIR, "scripts", "14_eval_bcb_parallel.py")
+        spec_ev = importlib.util.spec_from_file_location("eval_bcb_2t", eval_path)
+        ev = importlib.util.module_from_spec(spec_ev)
+        sys.modules["eval_bcb_2t"] = ev
+        spec_ev.loader.exec_module(ev)
+
+        blind_msg = ev.build_repair_feedback_prompt("assertion_error", "AssertionError: 2 != 6", "blind_assertions")
+        self.assertNotIn("2 != 6", blind_msg)
+        rt_msg = ev.build_repair_feedback_prompt("runtime_error", "NameError: name 'plt' is not defined", "blind_assertions")
+        self.assertIn("plt", rt_msg)
+
+        class _TwoTurnTok:
+            pad_token = "<pad>"
+            eos_token = "<eos>"
+            pad_token_id = 0
+            eos_token_id = 2
+            padding_side = "left"
+            def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=True):
+                return str(len(msgs))
+            def __call__(self, texts, return_tensors="pt", padding=True):
+                class _Inp(dict):
+                    def to(self, _): return self
+                return _Inp({"input_ids": torch.ones((len(texts), 3), dtype=torch.long)})
+            def decode(self, ids, skip_special_tokens=True):
+                tok = int(ids[0].item())
+                return "def task_func(x): return 0" if tok == 8 else "def task_func(x): return x * 3"
+
+        class _TwoTurnModel:
+            device = "cpu"
+            calls = 0
+            def eval(self): return self
+            def generate(self, **kwargs):
+                self.calls += 1
+                bs = kwargs["input_ids"].shape[0]
+                if kwargs.get("num_return_sequences", 1) > 1:
+                    k = kwargs["num_return_sequences"]
+                    rows = []
+                    for _ in range(bs):
+                        rows.append([1, 1, 1, 8, 2])
+                        rows.append([1, 1, 1, 9, 2])
+                    return torch.tensor(rows, dtype=torch.long)
+                tok = 8 if self.calls == 1 else 9
+                return torch.tensor([[1, 1, 1, tok, 2] for _ in range(bs)], dtype=torch.long)
+
+        ids_p = os.path.join(self.tmpdir, "ids_2t.json")
+        with open(ids_p, "w") as fh:
+            json.dump(["M/2"], fh)
+        fake_ds = [{**t2, "libs": str(t2["libs"])}]
+
+        with (
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.set_device", return_value=None),
+            patch("torch.cuda.get_device_capability", return_value=(7, 5)),
+            patch("torch.cuda.get_device_name", return_value="Mock T4"),
+            patch.object(ev, "load_dataset", return_value=fake_ds),
+            patch.object(ev.AutoTokenizer, "from_pretrained", return_value=_TwoTurnTok()),
+            patch.object(ev.AutoModelForCausalLM, "from_pretrained", return_value=_TwoTurnModel()),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "14_eval_bcb_parallel.py", "--ids-file", ids_p, "--out-dir", self.tmpdir,
+                    "--tag", "t2", "--batch-size", "2", "--max-turns", "2", "--repair-mode", "blind_assertions",
+                ],
+            ),
+        ):
+            ev.main()
+        with open(os.path.join(self.tmpdir, "t2_bigcodebench_report.jsonl")) as fh:
+            rows_2t = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertEqual(len(rows_2t), 1)
+        self.assertFalse(rows_2t[0]["turn1_passed"])
+        self.assertTrue(rows_2t[0]["passed"])
+        self.assertEqual(rows_2t[0]["turns_used"], 2)
+
+        # Pass@2 check
+        with (
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.set_device", return_value=None),
+            patch("torch.cuda.get_device_capability", return_value=(7, 5)),
+            patch("torch.cuda.get_device_name", return_value="Mock T4"),
+            patch.object(ev, "load_dataset", return_value=fake_ds),
+            patch.object(ev.AutoTokenizer, "from_pretrained", return_value=_TwoTurnTok()),
+            patch.object(ev.AutoModelForCausalLM, "from_pretrained", return_value=_TwoTurnModel()),
+            patch.object(
+                sys,
+                "argv",
+                ["14_eval_bcb_parallel.py", "--ids-file", ids_p, "--out-dir", self.tmpdir, "--tag", "p2", "--batch-size", "1", "--k", "2"],
+            ),
+        ):
+            ev.main()
+        with open(os.path.join(self.tmpdir, "p2_bigcodebench_report.jsonl")) as fh:
+            rows_p2 = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertTrue(rows_p2[0]["passed"])
+        self.assertEqual(rows_p2[0]["passes"], 1)
+        self.assertEqual(rows_p2[0]["k"], 2)
+
+        # 4. Max-out notebook structure & Python AST syntax
+        max_nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_max_out.ipynb")
+        with open(max_nb_path, encoding="utf-8") as fh:
+            max_nb = json.load(fh)
+        self.assertEqual(len(max_nb["cells"]), 6)
+        for idx, cell in enumerate(max_nb["cells"]):
+            if cell["cell_type"] != "code":
+                continue
+            lines = cell["source"]
+            if lines and lines[0].lstrip().startswith("%%bash"):
+                txt = "".join(lines)
+                self.assertIn("--lr", txt)
+                continue
+            ast.parse("".join(lines), filename=f"max_out_cell_{idx}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,32 +51,38 @@ def strip_prompt_boilerplate(prompt: str) -> str:
     return prompt.strip()
 
 
-def load_multi_json(path: str) -> list[dict]:
-    """Load single JSON list, concatenated JSON lists, or JSONL; deduplicate by prompt."""
-    with open(path, "r", encoding="utf-8") as fh:
-        text = fh.read()
+def load_multi_json(paths: str | list[str]) -> list[dict]:
+    """Load one or more JSON lists / JSONL files and deduplicate by task_id + prompt."""
+    path_list = [paths] if isinstance(paths, str) else list(paths)
     dec = json.JSONDecoder()
-    idx = 0
     raw_items: list[dict] = []
-    n = len(text)
-    while idx < n:
-        while idx < n and text[idx].isspace():
-            idx += 1
-        if idx >= n:
-            break
-        obj, idx = dec.raw_decode(text, idx)
-        if isinstance(obj, list):
-            raw_items.extend(obj)
-        elif isinstance(obj, dict):
-            raw_items.append(obj)
+    for path in path_list:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        idx = 0
+        n = len(text)
+        while idx < n:
+            while idx < n and text[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            obj, idx = dec.raw_decode(text, idx)
+            if isinstance(obj, list):
+                raw_items.extend(obj)
+            elif isinstance(obj, dict):
+                raw_items.append(obj)
 
     seen_prompts: set[str] = set()
+    seen_ids: set[str] = set()
     cleaned: list[dict] = []
     for item in raw_items:
+        tid = str(item.get("task_id", "")).strip()
         prompt_text = str(item.get("instruct_prompt", "")).strip()
-        if not prompt_text or prompt_text in seen_prompts:
+        if not prompt_text or prompt_text in seen_prompts or (tid and tid in seen_ids):
             continue
         seen_prompts.add(prompt_text)
+        if tid:
+            seen_ids.add(tid)
         row = dict(item)
         row.setdefault("entry_point", "task_func")
         if row["entry_point"] not in row["instruct_prompt"] and row.get("code_prompt"):
@@ -86,6 +92,29 @@ def load_multi_json(path: str) -> list[dict]:
             )
         cleaned.append(row)
     return cleaned
+
+
+def load_excluded_task_ids(paths: list[str] | None) -> set[str]:
+    """Collect task_id values from JSON/JSONL files to skip already-calibrated tasks."""
+    excluded: set[str] = set()
+    for path in paths or []:
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read().strip()
+        if not text:
+            continue
+        if text.startswith("["):
+            for item in json.loads(text):
+                if isinstance(item, dict) and item.get("task_id"):
+                    excluded.add(str(item["task_id"]))
+        else:
+            for line in text.splitlines():
+                if line.strip():
+                    item = json.loads(line)
+                    if isinstance(item, dict) and item.get("task_id"):
+                        excluded.add(str(item["task_id"]))
+    return excluded
 
 
 def load_eval_fingerprints() -> tuple[list[set[str]], set[tuple[str, ...]]]:
@@ -200,7 +229,8 @@ def _grade_completion(comp: str, code_prompt: str, entry_point: str, test_code: 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Curate & calibrate custom BigCodeBench-style RL tasks.")
-    parser.add_argument("--input", default=DEFAULT_INPUT)
+    parser.add_argument("--input", nargs="+", default=[DEFAULT_INPUT])
+    parser.add_argument("--exclude-jsonl", nargs="*", default=[], help="Skip task_ids present in these JSON/JSONL files")
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     parser.add_argument("--tag", default="custom_bcb")
     parser.add_argument("--model-dir", default=DEFAULT_MODEL)
@@ -226,8 +256,15 @@ def main() -> None:
         return
 
     tasks = load_multi_json(args.input)
+    excluded_ids = load_excluded_task_ids(args.exclude_jsonl)
+    if excluded_ids:
+        tasks = [t for t in tasks if str(t.get("task_id", "")) not in excluded_ids]
     my_tasks = [t for idx, t in enumerate(tasks) if idx % args.num_shards == args.shard]
-    print(f"[Shard {args.shard}/{args.num_shards}] Running {len(my_tasks)}/{len(tasks)} tasks from {args.input}", flush=True)
+    print(
+        f"[Shard {args.shard}/{args.num_shards}] Running {len(my_tasks)}/{len(tasks)} tasks "
+        f"(excluded={len(excluded_ids)}) from {args.input}",
+        flush=True,
+    )
 
     eval_sets, eval_grams = load_eval_fingerprints()
     model, tokenizer = load_model(args.model_dir, use_4bit=args.use_4bit, lora_dir=args.lora_dir)
