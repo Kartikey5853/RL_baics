@@ -1,0 +1,1102 @@
+[
+  {
+    "task_id": "OsFileV7/1",
+    "libs": [
+      "os",
+      "re",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Scan `src_dir` for regular filenames matching `<prefix>-<digits>.json` (for example `report-12.json`). Move each matching file into `dst_dir` (creating `dst_dir` if missing) with the digits suffix stripped (`report.json`), processing filenames in sorted order. Return the sorted list of created destination paths.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nimport re\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str) -> list[str]:\n```",
+    "code_prompt": "import os\nimport re\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str) -> list[str]:",
+    "canonical_solution": "    if not os.path.isdir(src_dir):\n        raise FileNotFoundError(f\"Missing directory: {src_dir}\")\n    os.makedirs(dst_dir, exist_ok=True)\n    moved = []\n    pattern = re.compile(r\"^(.+)-\\d+(\\.json)$\")\n    for name in sorted(os.listdir(src_dir)):\n        src_path = os.path.join(src_dir, name)\n        m = pattern.match(name)\n        if m and os.path.isfile(src_path):\n            dst_path = os.path.join(dst_dir, f\"{m.group(1)}{m.group(2)}\")\n            shutil.move(src_path, dst_path)\n            moved.append(dst_path)\n    return sorted(moved)",
+    "test": "import os\nimport shutil\nimport tempfile\nimport unittest\nfrom unittest.mock import patch\n\nclass TestCases(unittest.TestCase):\n    def test_real_move_and_skip(self):\n        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:\n            for fn in (\"alpha-1.json\", \"beta-22.json\", \"ignore.txt\", \"raw.json\"):\n                open(os.path.join(src, fn), \"w\").write(\"{}\")\n            res = task_func(src, dst)\n            self.assertEqual(sorted(os.path.basename(p) for p in res), [\"alpha.json\", \"beta.json\"])\n            self.assertFalse(os.path.exists(os.path.join(src, \"alpha-1.json\")))\n            self.assertTrue(os.path.exists(os.path.join(src, \"ignore.txt\")))\n\n    def test_move_calls_mocked(self):\n        with patch(\"os.path.isdir\", return_value=True),              patch(\"os.makedirs\"),              patch(\"os.path.isfile\", return_value=True),              patch(\"os.listdir\", return_value=[\"info-2.json\", \"data-1.json\", \"skip.csv\"]),              patch(\"shutil.move\") as mock_move:\n            res = task_func(\"/src\", \"/dst\")\n            self.assertEqual(len(res), 2)\n            mock_move.assert_any_call(\"/src/data-1.json\", \"/dst/data.json\")\n            mock_move.assert_any_call(\"/src/info-2.json\", \"/dst/info.json\")"
+  },
+  {
+    "task_id": "OsFileV7/2",
+    "libs": [
+      "glob",
+      "os",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find all files in `src_dir` matching `pattern` (a filename glob such as `*.log`) and copy them into `archive_dir` using `shutil.copy2`. Return a sorted list of copied basenames. Ignore subdirectories even if their names match `pattern`.\n\nYou should write self-contained Python code starting with:\n```python\nimport glob\nimport os\nimport shutil\n\ndef task_func(src_dir: str, archive_dir: str, pattern: str = '*.log') -> list[str]:\n```",
+    "code_prompt": "import glob\nimport os\nimport shutil\n\ndef task_func(src_dir: str, archive_dir: str, pattern: str = '*.log') -> list[str]:",
+    "canonical_solution": "    if not os.path.isdir(src_dir):\n        raise NotADirectoryError(src_dir)\n    os.makedirs(archive_dir, exist_ok=True)\n    copied = []\n    for path in sorted(glob.glob(os.path.join(src_dir, pattern))):\n        if os.path.isfile(path):\n            name = os.path.basename(path)\n            shutil.copy2(path, os.path.join(archive_dir, name))\n            copied.append(name)\n    return copied",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_copies_only_files(self):\n        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as arch:\n            open(os.path.join(src, \"a.log\"), \"w\").write(\"1\")\n            open(os.path.join(src, \"b.log\"), \"w\").write(\"2\")\n            open(os.path.join(src, \"note.txt\"), \"w\").write(\"3\")\n            os.mkdir(os.path.join(src, \"dir.log\"))\n            out = task_func(src, arch, \"*.log\")\n            self.assertEqual(out, [\"a.log\", \"b.log\"])\n            self.assertEqual(sorted(os.listdir(arch)), [\"a.log\", \"b.log\"])\n\n    def test_invalid_dir_raises(self):\n        with tempfile.NamedTemporaryFile() as f:\n            with self.assertRaises(NotADirectoryError):\n                task_func(f.name, \"/tmp/unused\")"
+  },
+  {
+    "task_id": "OsFileV7/3",
+    "libs": [
+      "os",
+      "re",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Organize files inside `root_dir` whose names match `YYYY-MM-DD_*.txt` by moving each file into `root_dir/YYYY/MM/<filename>`. Leave non-matching filenames untouched and return a dictionary mapping `'YYYY-MM'` keys to sorted lists of moved filenames.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nimport re\nimport shutil\n\ndef task_func(root_dir: str) -> dict[str, list[str]]:\n```",
+    "code_prompt": "import os\nimport re\nimport shutil\n\ndef task_func(root_dir: str) -> dict[str, list[str]]:",
+    "canonical_solution": "    if not os.path.isdir(root_dir):\n        raise ValueError(f\"Expected directory: {root_dir}\")\n    pat = re.compile(r\"^(\\d{4})-(\\d{2})-(\\d{2})_.+\\.txt$\")\n    grouped: dict[str, list[str]] = {}\n    for name in sorted(os.listdir(root_dir)):\n        src = os.path.join(root_dir, name)\n        m = pat.match(name)\n        if m and os.path.isfile(src):\n            year, month = m.group(1), m.group(2)\n            target_dir = os.path.join(root_dir, year, month)\n            os.makedirs(target_dir, exist_ok=True)\n            shutil.move(src, os.path.join(target_dir, name))\n            grouped.setdefault(f\"{year}-{month}\", []).append(name)\n    return grouped",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_groups_by_year_month(self):\n        with tempfile.TemporaryDirectory() as d:\n            for fn in (\"2026-01-05_a.txt\", \"2026-01-12_b.txt\", \"2026-02-01_c.txt\", \"bad.txt\"):\n                open(os.path.join(d, fn), \"w\").write(\"x\")\n            res = task_func(d)\n            self.assertEqual(res, {\"2026-01\": [\"2026-01-05_a.txt\", \"2026-01-12_b.txt\"], \"2026-02\": [\"2026-02-01_c.txt\"]})\n            self.assertTrue(os.path.exists(os.path.join(d, \"2026\", \"01\", \"2026-01-05_a.txt\")))\n            self.assertTrue(os.path.exists(os.path.join(d, \"bad.txt\")))\n\n    def test_non_dir_raises_value_error(self):\n        with self.assertRaises(ValueError):\n            task_func(\"/nonexistent/path/xyz_123\")"
+  },
+  {
+    "task_id": "OsFileV7/4",
+    "libs": [
+      "os",
+      "pathlib",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Copy all files ending in `.cfg` (recursively) from `src_dir` into `staging_dir` flattening filenames, create a `.zip` archive at `<archive_base>.zip` using `shutil.make_archive`, and return the resulting archive path along with the count of packaged `.cfg` files as a tuple `(zip_path, count)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nfrom pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, staging_dir: str, archive_base: str) -> tuple[str, int]:\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, staging_dir: str, archive_base: str) -> tuple[str, int]:",
+    "canonical_solution": "    src = Path(src_dir)\n    if not src.is_dir():\n        raise NotADirectoryError(src_dir)\n    stg = Path(staging_dir)\n    stg.mkdir(parents=True, exist_ok=True)\n    files = sorted(p for p in src.rglob(\"*.cfg\") if p.is_file())\n    for p in files:\n        shutil.copy2(p, stg / p.name)\n    zip_path = shutil.make_archive(archive_base, \"zip\", root_dir=str(stg))\n    return zip_path, len(files)",
+    "test": "import os\nimport tempfile\nimport unittest\nimport zipfile\n\nclass TestCases(unittest.TestCase):\n    def test_packages_recursive_cfg(self):\n        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as stg, tempfile.TemporaryDirectory() as out:\n            os.makedirs(os.path.join(src, \"nested\"))\n            open(os.path.join(src, \"a.cfg\"), \"w\").write(\"a=1\")\n            open(os.path.join(src, \"nested\", \"b.cfg\"), \"w\").write(\"b=2\")\n            open(os.path.join(src, \"ignore.txt\"), \"w\").write(\"x\")\n            zpath, cnt = task_func(src, stg, os.path.join(out, \"bundle\"))\n            self.assertEqual(cnt, 2)\n            self.assertTrue(os.path.exists(zpath))\n            with zipfile.ZipFile(zpath) as zf:\n                self.assertEqual(sorted(zf.namelist()), [\"a.cfg\", \"b.cfg\"])\n\n    def test_empty_cfg_still_creates_zip(self):\n        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as stg, tempfile.TemporaryDirectory() as out:\n            zpath, cnt = task_func(src, stg, os.path.join(out, \"empty\"))\n            self.assertEqual(cnt, 0)\n            self.assertTrue(zpath.endswith(\".zip\"))"
+  },
+  {
+    "task_id": "OsFileV7/5",
+    "libs": [
+      "os",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Delete temporary files in `folder` whose filenames match regex `^tmp_.*\\.(bak|tmp)$` (non-recursive). Never delete subdirectories or hidden files starting with `.`. Return a tuple `(deleted_names_sorted, remaining_file_count)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nimport re\n\ndef task_func(folder: str) -> tuple[list[str], int]:\n```",
+    "code_prompt": "import os\nimport re\n\ndef task_func(folder: str) -> tuple[list[str], int]:",
+    "canonical_solution": "    if not os.path.isdir(folder):\n        raise NotADirectoryError(folder)\n    pat = re.compile(r\"^tmp_.*\\.(bak|tmp)$\")\n    deleted = []\n    remaining = 0\n    for name in sorted(os.listdir(folder)):\n        full = os.path.join(folder, name)\n        if not os.path.isfile(full):\n            continue\n        if not name.startswith(\".\") and pat.match(name):\n            os.remove(full)\n            deleted.append(name)\n        else:\n            remaining += 1\n    return deleted, remaining",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_deletes_matching_tmp_only(self):\n        with tempfile.TemporaryDirectory() as d:\n            for fn in (\"tmp_1.bak\", \"tmp_x.tmp\", \"keep.txt\", \".tmp_hidden.bak\"):\n                open(os.path.join(d, fn), \"w\").write(\"x\")\n            os.mkdir(os.path.join(d, \"tmp_dir.bak\"))\n            deleted, rem = task_func(d)\n            self.assertEqual(deleted, [\"tmp_1.bak\", \"tmp_x.tmp\"])\n            self.assertEqual(rem, 2)\n            self.assertTrue(os.path.isdir(os.path.join(d, \"tmp_dir.bak\")))\n\n    def test_bad_path_raises(self):\n        with self.assertRaises(NotADirectoryError):\n            task_func(\"/does/not/exist/folder_123\")"
+  },
+  {
+    "task_id": "OsFileV7/6",
+    "libs": [
+      "os",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Inspect `dir_path`: raise `FileNotFoundError` if `dir_path` does not exist, and raise `NotADirectoryError` if it exists but is not a directory. Otherwise compute a dictionary mapping lowercase file extensions (or `'<none>'` when a filename has no suffix) to total byte sizes for top-level regular files.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nfrom pathlib import Path\n\ndef task_func(dir_path: str) -> dict[str, int]:\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\n\ndef task_func(dir_path: str) -> dict[str, int]:",
+    "canonical_solution": "    if not os.path.exists(dir_path):\n        raise FileNotFoundError(dir_path)\n    if not os.path.isdir(dir_path):\n        raise NotADirectoryError(dir_path)\n    sizes: dict[str, int] = {}\n    for item in Path(dir_path).iterdir():\n        if item.is_file():\n            ext = item.suffix.lower() if item.suffix else \"<none>\"\n            sizes[ext] = sizes.get(ext, 0) + item.stat().st_size\n    return dict(sorted(sizes.items()))",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_extension_byte_totals(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"a.PY\"), \"wb\").write(b\"1234\")\n            open(os.path.join(d, \"b.py\"), \"wb\").write(b\"56\")\n            open(os.path.join(d, \"README\"), \"wb\").write(b\"abc\")\n            os.mkdir(os.path.join(d, \"sub.py\"))\n            self.assertEqual(task_func(d), {\".py\": 6, \"<none>\": 3})\n\n    def test_file_raises_not_a_directory(self):\n        with tempfile.NamedTemporaryFile() as f:\n            with self.assertRaises(NotADirectoryError):\n                task_func(f.name)\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/no/such/path_xyz_99\")"
+  },
+  {
+    "task_id": "OsFileV7/7",
+    "libs": [
+      "glob",
+      "os",
+      "pathlib",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find all `.md` files recursively under `base_dir` whose filename stem matches regex `doc_pattern`, excluding any filename present in `ignored_names` (if provided). Return sorted relative paths as POSIX strings.\n\nYou should write self-contained Python code starting with:\n```python\nimport glob\nimport os\nfrom pathlib import Path\nimport re\n\ndef task_func(base_dir: str, doc_pattern: str = r'.*', ignored_names: list[str] | None = None) -> list[str]:\n```",
+    "code_prompt": "import glob\nimport os\nfrom pathlib import Path\nimport re\n\ndef task_func(base_dir: str, doc_pattern: str = r'.*', ignored_names: list[str] | None = None) -> list[str]:",
+    "canonical_solution": "    root = Path(base_dir)\n    if not root.is_dir():\n        raise NotADirectoryError(base_dir)\n    ignored = set(ignored_names or [])\n    rx = re.compile(doc_pattern)\n    matched = []\n    for p in root.rglob(\"*.md\"):\n        if p.is_file() and p.name not in ignored and rx.search(p.stem):\n            matched.append(p.relative_to(root).as_posix())\n    return sorted(matched)",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_recursive_md_filter(self):\n        with tempfile.TemporaryDirectory() as d:\n            os.makedirs(os.path.join(d, \"sub\"))\n            open(os.path.join(d, \"sample1.md\"), \"w\").write(\"1\")\n            open(os.path.join(d, \"sub\", \"sample5.md\"), \"w\").write(\"5\")\n            open(os.path.join(d, \"sub\", \"draft.md\"), \"w\").write(\"d\")\n            open(os.path.join(d, \"sub\", \"skip.md\"), \"w\").write(\"s\")\n            out = task_func(d, r\"^sample\\d+$\", [\"skip.md\"])\n            self.assertEqual(out, [\"sample1.md\", \"sub/sample5.md\"])\n\n    def test_ignores_specified_names(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"a.md\"), \"w\").write(\"a\")\n            open(os.path.join(d, \"b.md\"), \"w\").write(\"b\")\n            self.assertEqual(task_func(d, r\".*\", [\"a.md\"]), [\"b.md\"])"
+  },
+  {
+    "task_id": "OsFileV7/8",
+    "libs": [
+      "os",
+      "pathlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "List regular non-hidden files directly in `folder` whose byte size is at least `min_bytes`. Return a list of `(filename, size_bytes)` tuples sorted by descending `size_bytes`, breaking ties alphabetically by `filename`.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nfrom pathlib import Path\n\ndef task_func(folder: str, min_bytes: int = 1) -> list[tuple[str, int]]:\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\n\ndef task_func(folder: str, min_bytes: int = 1) -> list[tuple[str, int]]:",
+    "canonical_solution": "    root = Path(folder)\n    if not root.is_dir():\n        raise NotADirectoryError(folder)\n    rows = []\n    for p in root.iterdir():\n        if p.is_file() and not p.name.startswith(\".\"):\n            sz = p.stat().st_size\n            if sz >= min_bytes:\n                rows.append((p.name, sz))\n    rows.sort(key=lambda item: (-item[1], item[0]))\n    return rows",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_sorting_and_hidden_skip(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"b.txt\"), \"wb\").write(b\"12345\")\n            open(os.path.join(d, \"a.txt\"), \"wb\").write(b\"12345\")\n            open(os.path.join(d, \"big.bin\"), \"wb\").write(b\"123456789\")\n            open(os.path.join(d, \"tiny.txt\"), \"wb\").write(b\"1\")\n            open(os.path.join(d, \".secret\"), \"wb\").write(b\"1234567890\")\n            self.assertEqual(task_func(d, min_bytes=4), [(\"big.bin\", 9), (\"a.txt\", 5), (\"b.txt\", 5)])\n\n    def test_empty_dir(self):\n        with tempfile.TemporaryDirectory() as d:\n            self.assertEqual(task_func(d, 0), [])"
+  },
+  {
+    "task_id": "OsFileV7/9",
+    "libs": [
+      "pathlib",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Copy regular files directly in `src_dir` whose suffix is not in `exclude_exts` into `dst_dir` using `shutil.copy2`. Return a tuple `(source_folder_name, sorted_copied_filenames)`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str, exclude_exts: list[str] | None = None) -> tuple[str, list[str]]:\n```",
+    "code_prompt": "from pathlib import Path\nimport shutil\n\ndef task_func(src_dir: str, dst_dir: str, exclude_exts: list[str] | None = None) -> tuple[str, list[str]]:",
+    "canonical_solution": "    src = Path(src_dir)\n    if not src.is_dir():\n        raise NotADirectoryError(src_dir)\n    dst = Path(dst_dir)\n    dst.mkdir(parents=True, exist_ok=True)\n    banned = {e.lower() if e.startswith(\".\") else f\".{e.lower()}\" for e in (exclude_exts or [])}\n    copied = []\n    for p in sorted(src.iterdir()):\n        if p.is_file() and p.suffix.lower() not in banned:\n            shutil.copy2(p, dst / p.name)\n            copied.append(p.name)\n    return src.name, copied",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_copies_and_filters_extensions(self):\n        with tempfile.TemporaryDirectory() as parent, tempfile.TemporaryDirectory() as dst:\n            src = os.path.join(parent, \"src_box\")\n            os.makedirs(os.path.join(src, \"nested\"))\n            open(os.path.join(src, \"keep.txt\"), \"w\").write(\"ok\")\n            open(os.path.join(src, \"skip.tmp\"), \"w\").write(\"no\")\n            name, files = task_func(src, dst, [\"tmp\"])\n            self.assertEqual((name, files), (\"src_box\", [\"keep.txt\"]))\n            self.assertTrue(os.path.exists(os.path.join(dst, \"keep.txt\")))\n            self.assertFalse(os.path.exists(os.path.join(dst, \"skip.tmp\")))\n\n    def test_all_excluded_returns_empty_list(self):\n        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:\n            open(os.path.join(src, \"a.log\"), \"w\").write(\"x\")\n            _, files = task_func(src, dst, [\".log\"])\n            self.assertEqual(files, [])"
+  },
+  {
+    "task_id": "OsFileV7/10",
+    "libs": [
+      "pathlib",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Count non-empty stripped lines in every `.py` file inside `project_dir` (recursively). Raise `NotADirectoryError` if `project_dir` is not a directory. Return a dict mapping sorted relative POSIX file paths to integer line counts.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nfrom pathlib import Path\n\ndef task_func(project_dir: str) -> dict[str, int]:\n```",
+    "code_prompt": "import os\nfrom pathlib import Path\n\ndef task_func(project_dir: str) -> dict[str, int]:",
+    "canonical_solution": "    root = Path(project_dir)\n    if not root.is_dir():\n        raise NotADirectoryError(project_dir)\n    counts = {}\n    for p in sorted(root.rglob(\"*.py\")):\n        if p.is_file():\n            with p.open(\"r\", encoding=\"utf-8\") as fh:\n                counts[p.relative_to(root).as_posix()] = sum(1 for ln in fh if ln.strip())\n    return counts",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_counts_non_empty_lines(self):\n        with tempfile.TemporaryDirectory() as d:\n            os.makedirs(os.path.join(d, \"pkg\"))\n            open(os.path.join(d, \"main.py\"), \"w\").write(\"a = 1\\n\\nb = 2\\n\")\n            open(os.path.join(d, \"pkg\", \"util.py\"), \"w\").write(\"   \\nreturn 1\\n\")\n            self.assertEqual(task_func(d), {\"main.py\": 2, \"pkg/util.py\": 1})\n\n    def test_raises_on_file(self):\n        with tempfile.NamedTemporaryFile() as f:\n            with self.assertRaises(NotADirectoryError):\n                task_func(f.name)"
+  },
+  {
+    "task_id": "OsFileV7/11",
+    "libs": [
+      "configparser",
+      "os",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read an INI file at `config_path` using `configparser.ConfigParser`, copy it to `backup_path` via `shutil.copy2` (creating parent directories if needed), and return a dictionary containing all sections and integer/string options with numeric strings converted to `int` when possible.\n\nYou should write self-contained Python code starting with:\n```python\nimport configparser\nimport os\nimport shutil\n\ndef task_func(config_path: str, backup_path: str) -> dict[str, dict[str, int | str]]:\n```",
+    "code_prompt": "import configparser\nimport os\nimport shutil\n\ndef task_func(config_path: str, backup_path: str) -> dict[str, dict[str, int | str]]:",
+    "canonical_solution": "    if not os.path.isfile(config_path):\n        raise FileNotFoundError(config_path)\n    cp = configparser.ConfigParser()\n    cp.read(config_path, encoding=\"utf-8\")\n    parent = os.path.dirname(os.path.abspath(backup_path))\n    if parent:\n        os.makedirs(parent, exist_ok=True)\n    shutil.copy2(config_path, backup_path)\n    out: dict[str, dict[str, int | str]] = {}\n    for sec in cp.sections():\n        sec_map: dict[str, int | str] = {}\n        for k, v in cp.items(sec):\n            try:\n                sec_map[k] = int(v)\n            except ValueError:\n                sec_map[k] = v\n        out[sec] = sec_map\n    return out",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_parses_and_backs_up_ini(self):\n        with tempfile.TemporaryDirectory() as d:\n            ini = os.path.join(d, \"app.ini\")\n            bak = os.path.join(d, \"bak\", \"app.ini\")\n            open(ini, \"w\").write(\"[server]\\nport = 8080\\nhost = localhost\\n\")\n            res = task_func(ini, bak)\n            self.assertEqual(res, {\"server\": {\"port\": 8080, \"host\": \"localhost\"}})\n            self.assertTrue(os.path.isfile(bak))\n\n    def test_missing_config_raises(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/no/such/app.ini\", \"/tmp/unused.ini\")"
+  },
+  {
+    "task_id": "OsFileV7/12",
+    "libs": [
+      "configparser",
+      "os",
+      "sys"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse an INI file at `config_path`, read the comma-separated directory list under section `'paths'` option `'dirs'`, strip whitespace and ignore empty entries, append each non-duplicate entry to `target_paths` (or a new list if `target_paths` is `None`), and return the updated list.\n\nYou should write self-contained Python code starting with:\n```python\nimport configparser\nimport os\n\ndef task_func(config_path: str, target_paths: list[str] | None = None) -> list[str]:\n```",
+    "code_prompt": "import configparser\nimport os\n\ndef task_func(config_path: str, target_paths: list[str] | None = None) -> list[str]:",
+    "canonical_solution": "    if not os.path.isfile(config_path):\n        raise FileNotFoundError(config_path)\n    cp = configparser.ConfigParser()\n    cp.read(config_path, encoding=\"utf-8\")\n    if not cp.has_option(\"paths\", \"dirs\"):\n        raise KeyError(\"Missing [paths] dirs option\")\n    paths = list(target_paths) if target_paths is not None else []\n    for raw in cp.get(\"paths\", \"dirs\").split(\",\"):\n        cleaned = raw.strip()\n        if cleaned and cleaned not in paths:\n            paths.append(cleaned)\n    return paths",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_reads_and_dedups_dirs(self):\n        with tempfile.TemporaryDirectory() as d:\n            ini = os.path.join(d, \"paths.ini\")\n            open(ini, \"w\").write(\"[paths]\\ndirs = /opt/a, /opt/b , /opt/a\\n\")\n            res = task_func(ini, [\"/opt/init\"])\n            self.assertEqual(res, [\"/opt/init\", \"/opt/a\", \"/opt/b\"])\n\n    def test_missing_option_raises(self):\n        with tempfile.TemporaryDirectory() as d:\n            ini = os.path.join(d, \"bad.ini\")\n            open(ini, \"w\").write(\"[other]\\nx = 1\\n\")\n            with self.assertRaises(KeyError):\n                task_func(ini)"
+  },
+  {
+    "task_id": "OsFileV7/13",
+    "libs": [
+      "configparser",
+      "os",
+      "shutil"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read `config_path` with `configparser.ConfigParser`. Under section `'Directories'` option `'source'`, locate the source directory, archive it as a zip file to `<out_base>.zip` using `shutil.make_archive` (leaving `config_path` unmodified), and return `(archive_path, file_count)` where `file_count` is the total number of archived files.\n\nYou should write self-contained Python code starting with:\n```python\nimport configparser\nimport os\nimport shutil\n\ndef task_func(config_path: str, out_base: str) -> tuple[str, int]:\n```",
+    "code_prompt": "import configparser\nimport os\nimport shutil\n\ndef task_func(config_path: str, out_base: str) -> tuple[str, int]:",
+    "canonical_solution": "    cp = configparser.ConfigParser()\n    if not cp.read(config_path, encoding=\"utf-8\"):\n        raise FileNotFoundError(config_path)\n    src_dir = cp.get(\"Directories\", \"source\")\n    if not os.path.isdir(src_dir):\n        raise NotADirectoryError(src_dir)\n    count = sum(len(files) for _, _, files in os.walk(src_dir))\n    archive_path = shutil.make_archive(out_base, \"zip\", root_dir=src_dir)\n    return archive_path, count",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_archives_dir_from_ini(self):\n        with tempfile.TemporaryDirectory() as d:\n            src = os.path.join(d, \"data\")\n            os.makedirs(src)\n            open(os.path.join(src, \"x.txt\"), \"w\").write(\"1\")\n            open(os.path.join(src, \"y.txt\"), \"w\").write(\"2\")\n            ini = os.path.join(d, \"cfg.ini\")\n            open(ini, \"w\").write(f\"[Directories]\\nsource = {src}\\n\")\n            zpath, cnt = task_func(ini, os.path.join(d, \"pkg\"))\n            self.assertEqual(cnt, 2)\n            self.assertTrue(os.path.isfile(zpath))\n\n    def test_bad_source_dir_raises(self):\n        with tempfile.TemporaryDirectory() as d:\n            ini = os.path.join(d, \"cfg.ini\")\n            open(ini, \"w\").write(\"[Directories]\\nsource = /no/such/src_dir_xyz\\n\")\n            with self.assertRaises(NotADirectoryError):\n                task_func(ini, os.path.join(d, \"pkg\"))"
+  },
+  {
+    "task_id": "OsFileV7/14",
+    "libs": [
+      "configparser",
+      "json",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Load `base_ini` and optional `override_ini` using `configparser.ConfigParser` (ignoring `override_ini` if `None` or nonexistent, while raising `FileNotFoundError` if `base_ini` is missing). Merge sections and keys so `override_ini` values overwrite matching keys, write the merged JSON to `out_json`, and return the merged dictionary.\n\nYou should write self-contained Python code starting with:\n```python\nimport configparser\nimport json\nimport os\n\ndef task_func(base_ini: str, override_ini: str | None, out_json: str) -> dict[str, dict[str, str]]:\n```",
+    "code_prompt": "import configparser\nimport json\nimport os\n\ndef task_func(base_ini: str, override_ini: str | None, out_json: str) -> dict[str, dict[str, str]]:",
+    "canonical_solution": "    if not os.path.isfile(base_ini):\n        raise FileNotFoundError(base_ini)\n    cp = configparser.ConfigParser()\n    cp.read(base_ini, encoding=\"utf-8\")\n    if override_ini and os.path.isfile(override_ini):\n        cp.read(override_ini, encoding=\"utf-8\")\n    merged = {sec: dict(cp.items(sec)) for sec in sorted(cp.sections())}\n    parent = os.path.dirname(os.path.abspath(out_json))\n    if parent:\n        os.makedirs(parent, exist_ok=True)\n    with open(out_json, \"w\", encoding=\"utf-8\") as fh:\n        json.dump(merged, fh, indent=2)\n    return merged",
+    "test": "import json\nimport os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_merges_overrides_and_writes_json(self):\n        with tempfile.TemporaryDirectory() as d:\n            b = os.path.join(d, \"base.ini\")\n            o = os.path.join(d, \"ovr.ini\")\n            j = os.path.join(d, \"out\", \"cfg.json\")\n            open(b, \"w\").write(\"[db]\\nhost = a\\nport = 5432\\n\")\n            open(o, \"w\").write(\"[db]\\nhost = prod\\n[cache]\\nttl = 60\\n\")\n            res = task_func(b, o, j)\n            self.assertEqual(res, {\"cache\": {\"ttl\": \"60\"}, \"db\": {\"host\": \"prod\", \"port\": \"5432\"}})\n            self.assertEqual(json.load(open(j)), res)\n\n    def test_missing_override_ignored(self):\n        with tempfile.TemporaryDirectory() as d:\n            b = os.path.join(d, \"base.ini\")\n            j = os.path.join(d, \"cfg.json\")\n            open(b, \"w\").write(\"[app]\\nname = demo\\n\")\n            self.assertEqual(task_func(b, None, j), {\"app\": {\"name\": \"demo\"}})"
+  },
+  {
+    "task_id": "OsFileV7/15",
+    "libs": [
+      "configparser",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse an INI file at `ini_path` while preserving exact option-name casing (`optionxform = str`). Return the sorted list of section names matching regex `section_regex`, mapping each matched section to its dictionary of `{option: value}` pairs.\n\nYou should write self-contained Python code starting with:\n```python\nimport configparser\nimport os\nimport re\n\ndef task_func(ini_path: str, section_regex: str = r'.*') -> dict[str, dict[str, str]]:\n```",
+    "code_prompt": "import configparser\nimport os\nimport re\n\ndef task_func(ini_path: str, section_regex: str = r'.*') -> dict[str, dict[str, str]]:",
+    "canonical_solution": "    if not os.path.isfile(ini_path):\n        raise FileNotFoundError(ini_path)\n    cp = configparser.ConfigParser()\n    cp.optionxform = str\n    cp.read(ini_path, encoding=\"utf-8\")\n    rx = re.compile(section_regex)\n    return {sec: dict(cp.items(sec)) for sec in sorted(cp.sections()) if rx.search(sec)}",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_preserves_key_case_and_filters_sections(self):\n        with tempfile.TemporaryDirectory() as d:\n            ini = os.path.join(d, \"case.ini\")\n            open(ini, \"w\").write(\"[Service_A]\\nMaxWorkers = 4\\n[Internal]\\nDebug = true\\n\")\n            res = task_func(ini, r\"^Service_\")\n            self.assertEqual(res, {\"Service_A\": {\"MaxWorkers\": \"4\"}})\n\n    def test_missing_ini_raises(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func(\"/no/such/file.ini\")"
+  },
+  {
+    "task_id": "OsFileV7/16",
+    "libs": [
+      "collections",
+      "csv",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read a CSV file at `csv_path` using `csv.DictReader` and return a `collections.Counter` mapping each stripped non-empty value in `column_name` to its row count. Raise `FileNotFoundError` if the file does not exist and raise `ValueError` if `column_name` is missing from the CSV header.\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import Counter\nimport csv\nimport os\n\ndef task_func(csv_path: str, column_name: str) -> Counter:\n```",
+    "code_prompt": "from collections import Counter\nimport csv\nimport os\n\ndef task_func(csv_path: str, column_name: str) -> Counter:",
+    "canonical_solution": "    if not os.path.isfile(csv_path):\n        raise FileNotFoundError(csv_path)\n    with open(csv_path, \"r\", encoding=\"utf-8\", newline=\"\") as fh:\n        reader = csv.DictReader(fh)\n        fields = reader.fieldnames or []\n        if column_name not in fields:\n            raise ValueError(f\"Column {column_name!r} not in {fields}\")\n        counts: Counter = Counter()\n        for row in reader:\n            val = (row.get(column_name) or \"\").strip()\n            if val:\n                counts[val] += 1\n    return counts",
+    "test": "import os\nimport tempfile\nimport unittest\nfrom collections import Counter\n\nclass TestCases(unittest.TestCase):\n    def test_counts_column_values(self):\n        with tempfile.TemporaryDirectory() as d:\n            p = os.path.join(d, \"events.csv\")\n            open(p, \"w\").write(\"id,status\\n1, ok \\n2,fail\\n3,ok\\n4,\\n\")\n            self.assertEqual(task_func(p, \"status\"), Counter({\"ok\": 2, \"fail\": 1}))\n\n    def test_missing_column_raises_value_error(self):\n        with tempfile.TemporaryDirectory() as d:\n            p = os.path.join(d, \"events.csv\")\n            open(p, \"w\").write(\"id,status\\n1,ok\\n\")\n            with self.assertRaises(ValueError):\n                task_func(p, \"missing_col\")"
+  },
+  {
+    "task_id": "OsFileV7/17",
+    "libs": [
+      "csv",
+      "glob",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read all `*.csv` files in `folder` containing columns `category` and `amount`. Ignore rows where `amount` cannot be parsed as a finite float or where `category` is empty/whitespace. Return a dictionary sorted alphabetically by category mapping each category to its rounded (`2` decimals) total.\n\nYou should write self-contained Python code starting with:\n```python\nimport csv\nimport glob\nimport math\nimport os\n\ndef task_func(folder: str) -> dict[str, float]:\n```",
+    "code_prompt": "import csv\nimport glob\nimport math\nimport os\n\ndef task_func(folder: str) -> dict[str, float]:",
+    "canonical_solution": "    if not os.path.isdir(folder):\n        raise NotADirectoryError(folder)\n    totals: dict[str, float] = {}\n    for path in sorted(glob.glob(os.path.join(folder, \"*.csv\"))):\n        if not os.path.isfile(path):\n            continue\n        with open(path, \"r\", encoding=\"utf-8\", newline=\"\") as fh:\n            reader = csv.DictReader(fh)\n            if not reader.fieldnames or {\"category\", \"amount\"} - set(reader.fieldnames):\n                raise ValueError(f\"Missing required columns in {path}\")\n            for row in reader:\n                cat = (row.get(\"category\") or \"\").strip()\n                if not cat:\n                    continue\n                try:\n                    amt = float(row.get(\"amount\", \"\"))\n                except (TypeError, ValueError):\n                    continue\n                if math.isfinite(amt):\n                    totals[cat] = totals.get(cat, 0.0) + amt\n    return {k: round(totals[k], 2) for k in sorted(totals)}",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_aggregates_multiple_csvs(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"1.csv\"), \"w\").write(\"category,amount\\nfood,10.5\\ntravel,bad\\n\")\n            open(os.path.join(d, \"2.csv\"), \"w\").write(\"category,amount\\nfood,4.25\\ntech,99.1\\n ,5\\n\")\n            self.assertEqual(task_func(d), {\"food\": 14.75, \"tech\": 99.1})\n\n    def test_missing_required_column_raises(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"bad.csv\"), \"w\").write(\"category,price\\na,1\\n\")\n            with self.assertRaises(ValueError):\n                task_func(d)"
+  },
+  {
+    "task_id": "OsFileV7/18",
+    "libs": [
+      "csv",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter rows from `src_csv` where integer `score` >= `min_score`, sort kept rows by descending `score` then ascending `name`, and write them with header `['name', 'score']` to `dst_csv`. Return the number of written data rows.\n\nYou should write self-contained Python code starting with:\n```python\nimport csv\nimport os\n\ndef task_func(src_csv: str, dst_csv: str, min_score: int) -> int:\n```",
+    "code_prompt": "import csv\nimport os\n\ndef task_func(src_csv: str, dst_csv: str, min_score: int) -> int:",
+    "canonical_solution": "    if not os.path.isfile(src_csv):\n        raise FileNotFoundError(src_csv)\n    kept = []\n    with open(src_csv, \"r\", encoding=\"utf-8\", newline=\"\") as fh:\n        reader = csv.DictReader(fh)\n        for row in reader:\n            name = (row.get(\"name\") or \"\").strip()\n            try:\n                sc = int(row[\"score\"])\n            except (KeyError, TypeError, ValueError):\n                continue\n            if name and sc >= min_score:\n                kept.append((name, sc))\n    kept.sort(key=lambda r: (-r[1], r[0]))\n    parent = os.path.dirname(os.path.abspath(dst_csv))\n    if parent:\n        os.makedirs(parent, exist_ok=True)\n    with open(dst_csv, \"w\", encoding=\"utf-8\", newline=\"\") as fh:\n        writer = csv.writer(fh)\n        writer.writerow([\"name\", \"score\"])\n        writer.writerows(kept)\n    return len(kept)",
+    "test": "import csv\nimport os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_filters_sorts_and_writes(self):\n        with tempfile.TemporaryDirectory() as d:\n            s = os.path.join(d, \"in.csv\")\n            o = os.path.join(d, \"out\", \"res.csv\")\n            open(s, \"w\").write(\"name,score\\nBob,80\\nAlice,80\\nEve,50\\nBad,nan\\n\")\n            n = task_func(s, o, 75)\n            self.assertEqual(n, 2)\n            rows = list(csv.reader(open(o)))\n            self.assertEqual(rows, [[\"name\", \"score\"], [\"Alice\", \"80\"], [\"Bob\", \"80\"]])\n\n    def test_zero_kept_still_writes_header(self):\n        with tempfile.TemporaryDirectory() as d:\n            s = os.path.join(d, \"in.csv\")\n            o = os.path.join(d, \"res.csv\")\n            open(s, \"w\").write(\"name,score\\nEve,10\\n\")\n            self.assertEqual(task_func(s, o, 50), 0)\n            self.assertEqual(list(csv.reader(open(o))), [[\"name\", \"score\"]])"
+  },
+  {
+    "task_id": "OsFileV7/19",
+    "libs": [
+      "csv",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Read `csv_path` using `csv.DictReader`, deduplicate rows by `key_col` keeping the first occurrence, write deduplicated rows with the original header to `out_csv`, and return `(kept_count, duplicate_count)`. Raise `ValueError` if `key_col` is absent from fieldnames.\n\nYou should write self-contained Python code starting with:\n```python\nimport csv\nimport os\n\ndef task_func(csv_path: str, out_csv: str, key_col: str) -> tuple[int, int]:\n```",
+    "code_prompt": "import csv\nimport os\n\ndef task_func(csv_path: str, out_csv: str, key_col: str) -> tuple[int, int]:",
+    "canonical_solution": "    if not os.path.isfile(csv_path):\n        raise FileNotFoundError(csv_path)\n    with open(csv_path, \"r\", encoding=\"utf-8\", newline=\"\") as fh:\n        reader = csv.DictReader(fh)\n        fields = list(reader.fieldnames or [])\n        if key_col not in fields:\n            raise ValueError(f\"Missing column: {key_col}\")\n        seen = set()\n        kept = []\n        dups = 0\n        for row in reader:\n            k = row[key_col]\n            if k in seen:\n                dups += 1\n            else:\n                seen.add(k)\n                kept.append(row)\n    with open(out_csv, \"w\", encoding=\"utf-8\", newline=\"\") as fh:\n        writer = csv.DictWriter(fh, fieldnames=fields)\n        writer.writeheader()\n        writer.writerows(kept)\n    return len(kept), dups",
+    "test": "import csv\nimport os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_dedups_csv(self):\n        with tempfile.TemporaryDirectory() as d:\n            inp = os.path.join(d, \"in.csv\")\n            out = os.path.join(d, \"out.csv\")\n            open(inp, \"w\").write(\"id,val\\n1,a\\n2,b\\n1,c\\n\")\n            self.assertEqual(task_func(inp, out, \"id\"), (2, 1))\n            rows = list(csv.DictReader(open(out)))\n            self.assertEqual([r[\"val\"] for r in rows], [\"a\", \"b\"])\n\n    def test_missing_key_raises(self):\n        with tempfile.TemporaryDirectory() as d:\n            inp = os.path.join(d, \"in.csv\")\n            open(inp, \"w\").write(\"id,val\\n1,a\\n\")\n            with self.assertRaises(ValueError):\n                task_func(inp, os.path.join(d, \"o.csv\"), \"nope\")"
+  },
+  {
+    "task_id": "OsFileV7/20",
+    "libs": [
+      "glob",
+      "os",
+      "re",
+      "csv"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find `.txt` files matching `pattern` in `folder`, sort filenames numerically by embedded integers (for example `part2.txt` before `part10.txt`), read stripped lines of each file, and write a summary CSV to `out_csv` with columns `['filename', 'line_count', 'first_line']`. Return the sorted list of filenames.\n\nYou should write self-contained Python code starting with:\n```python\nimport csv\nimport glob\nimport os\nimport re\n\ndef task_func(folder: str, out_csv: str, pattern: str = '*.txt') -> list[str]:\n```",
+    "code_prompt": "import csv\nimport glob\nimport os\nimport re\n\ndef task_func(folder: str, out_csv: str, pattern: str = '*.txt') -> list[str]:",
+    "canonical_solution": "    if not os.path.isdir(folder):\n        raise NotADirectoryError(folder)\n    def nat_key(path: str):\n        name = os.path.basename(path)\n        return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r\"(\\d+)\", name)]\n    files = sorted((p for p in glob.glob(os.path.join(folder, pattern)) if os.path.isfile(p)), key=nat_key)\n    names = []\n    with open(out_csv, \"w\", encoding=\"utf-8\", newline=\"\") as fh:\n        writer = csv.writer(fh)\n        writer.writerow([\"filename\", \"line_count\", \"first_line\"])\n        for p in files:\n            name = os.path.basename(p)\n            lines = [ln.strip() for ln in open(p, \"r\", encoding=\"utf-8\") if ln.strip()]\n            writer.writerow([name, len(lines), lines[0] if lines else \"\"])\n            names.append(name)\n    return names",
+    "test": "import csv\nimport os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_natural_sort_and_csv(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"part10.txt\"), \"w\").write(\"ten\\n\")\n            open(os.path.join(d, \"part2.txt\"), \"w\").write(\"two\\nmore\\n\")\n            out = os.path.join(d, \"summary.csv\")\n            names = task_func(d, out, \"part*.txt\")\n            self.assertEqual(names, [\"part2.txt\", \"part10.txt\"])\n            rows = list(csv.reader(open(out)))\n            self.assertEqual(rows[1], [\"part2.txt\", \"2\", \"two\"])\n\n    def test_empty_matches(self):\n        with tempfile.TemporaryDirectory() as d:\n            out = os.path.join(d, \"summary.csv\")\n            self.assertEqual(task_func(d, out, \"*.md\"), [])"
+  },
+  {
+    "task_id": "OsFileV7/21",
+    "libs": [
+      "subprocess",
+      "sys"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Execute `cmd` (list of string arguments) using `subprocess.run(..., capture_output=True, text=True)`. If the process exits with a nonzero code, raise `subprocess.CalledProcessError` preserving `returncode`, `cmd`, `output=stdout`, and `stderr=stderr`. Otherwise return stripped `stdout`.\n\nYou should write self-contained Python code starting with:\n```python\nimport subprocess\n\ndef task_func(cmd: list[str]) -> str:\n```",
+    "code_prompt": "import subprocess\n\ndef task_func(cmd: list[str]) -> str:",
+    "canonical_solution": "    if not cmd:\n        raise ValueError(\"cmd must not be empty\")\n    res = subprocess.run(cmd, capture_output=True, text=True, check=False)\n    if res.returncode != 0:\n        raise subprocess.CalledProcessError(res.returncode, cmd, output=res.stdout, stderr=res.stderr)\n    return res.stdout.strip()",
+    "test": "import subprocess\nimport sys\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_success_stdout(self):\n        out = task_func([sys.executable, \"-c\", \"print('hello_bcb')\"])\n        self.assertEqual(out, \"hello_bcb\")\n\n    def test_failure_raises_called_process_error(self):\n        with self.assertRaises(subprocess.CalledProcessError) as ctx:\n            task_func([sys.executable, \"-c\", \"import sys; sys.stderr.write('boom'); sys.exit(3)\"])\n        self.assertEqual(ctx.exception.returncode, 3)\n        self.assertIn(\"boom\", ctx.exception.stderr)"
+  },
+  {
+    "task_id": "OsFileV7/22",
+    "libs": [
+      "subprocess",
+      "os"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Run each Python script path in `script_paths` sequentially using `sys.executable` and return a list of integer exit codes matching the input order. Raise `FileNotFoundError` if any path does not exist before executing any script.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nimport subprocess\nimport sys\n\ndef task_func(script_paths: list[str]) -> list[int]:\n```",
+    "code_prompt": "import os\nimport subprocess\nimport sys\n\ndef task_func(script_paths: list[str]) -> list[int]:",
+    "canonical_solution": "    for p in script_paths:\n        if not os.path.isfile(p):\n            raise FileNotFoundError(p)\n    codes = []\n    for p in script_paths:\n        res = subprocess.run([sys.executable, p], capture_output=True, text=True, check=False)\n        codes.append(int(res.returncode))\n    return codes",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_collects_exit_codes(self):\n        with tempfile.TemporaryDirectory() as d:\n            p1 = os.path.join(d, \"ok.py\")\n            p2 = os.path.join(d, \"fail.py\")\n            open(p1, \"w\").write(\"print('ok')\")\n            open(p2, \"w\").write(\"import sys; sys.exit(2)\")\n            self.assertEqual(task_func([p1, p2]), [0, 2])\n\n    def test_missing_script_raises_early(self):\n        with self.assertRaises(FileNotFoundError):\n            task_func([\"/no/such/script_xyz.py\"])"
+  },
+  {
+    "task_id": "OsFileV7/23",
+    "libs": [
+      "glob",
+      "os",
+      "subprocess",
+      "sys"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Find all `*.py` scripts directly inside `scripts_dir` sorted by basename, execute each with `sys.executable` and `timeout=timeout_s`, and return a dictionary mapping each basename to a status string: `'passed'` when returncode == 0, `'timeout'` on `subprocess.TimeoutExpired`, or `'failed'` otherwise.\n\nYou should write self-contained Python code starting with:\n```python\nimport glob\nimport os\nimport subprocess\nimport sys\n\ndef task_func(scripts_dir: str, timeout_s: float = 2.0) -> dict[str, str]:\n```",
+    "code_prompt": "import glob\nimport os\nimport subprocess\nimport sys\n\ndef task_func(scripts_dir: str, timeout_s: float = 2.0) -> dict[str, str]:",
+    "canonical_solution": "    if not os.path.isdir(scripts_dir):\n        raise NotADirectoryError(scripts_dir)\n    statuses: dict[str, str] = {}\n    for path in sorted(glob.glob(os.path.join(scripts_dir, \"*.py\"))):\n        if not os.path.isfile(path):\n            continue\n        name = os.path.basename(path)\n        try:\n            res = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=timeout_s)\n            statuses[name] = \"passed\" if res.returncode == 0 else \"failed\"\n        except subprocess.TimeoutExpired:\n            statuses[name] = \"timeout\"\n    return statuses",
+    "test": "import os\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_script_statuses(self):\n        with tempfile.TemporaryDirectory() as d:\n            open(os.path.join(d, \"a.py\"), \"w\").write(\"x = 1 + 1\")\n            open(os.path.join(d, \"b.py\"), \"w\").write(\"raise RuntimeError('bad')\")\n            open(os.path.join(d, \"c.py\"), \"w\").write(\"import time; time.sleep(2)\")\n            res = task_func(d, timeout_s=0.3)\n            self.assertEqual(res, {\"a.py\": \"passed\", \"b.py\": \"failed\", \"c.py\": \"timeout\"})\n\n    def test_empty_dir(self):\n        with tempfile.TemporaryDirectory() as d:\n            self.assertEqual(task_func(d), {})"
+  },
+  {
+    "task_id": "OsFileV7/24",
+    "libs": [
+      "re",
+      "subprocess"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Execute `cmd` via `subprocess.run` capturing text stdout and return all stdout lines matching regex `line_pattern` (in appearance order, stripped of trailing newlines). Raise `RuntimeError` if the command exits with a nonzero status code.\n\nYou should write self-contained Python code starting with:\n```python\nimport re\nimport subprocess\n\ndef task_func(cmd: list[str], line_pattern: str) -> list[str]:\n```",
+    "code_prompt": "import re\nimport subprocess\n\ndef task_func(cmd: list[str], line_pattern: str) -> list[str]:",
+    "canonical_solution": "    res = subprocess.run(cmd, capture_output=True, text=True, check=False)\n    if res.returncode != 0:\n        raise RuntimeError(f\"Command failed with exit {res.returncode}: {res.stderr.strip()}\")\n    rx = re.compile(line_pattern)\n    return [ln.rstrip(\"\\r\\n\") for ln in res.stdout.splitlines() if rx.search(ln)]",
+    "test": "import sys\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_filters_stdout_lines(self):\n        code = \"print('INFO ready'); print('ERROR disk'); print('WARN low'); print('ERROR net')\"\n        lines = task_func([sys.executable, \"-c\", code], r\"^ERROR\")\n        self.assertEqual(lines, [\"ERROR disk\", \"ERROR net\"])\n\n    def test_nonzero_raises_runtime_error(self):\n        with self.assertRaises(RuntimeError):\n            task_func([sys.executable, \"-c\", \"import sys; sys.exit(1)\"], r\".*\")"
+  },
+  {
+    "task_id": "OsFileV7/25",
+    "libs": [
+      "os",
+      "subprocess"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Run `cmd` with an extended environment including `env_vars`, write stripped stdout lines to `log_path` (creating parent directories if needed), and return a tuple `(returncode, line_count)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nimport subprocess\n\ndef task_func(cmd: list[str], env_vars: dict[str, str], log_path: str) -> tuple[int, int]:\n```",
+    "code_prompt": "import os\nimport subprocess\n\ndef task_func(cmd: list[str], env_vars: dict[str, str], log_path: str) -> tuple[int, int]:",
+    "canonical_solution": "    env = os.environ.copy()\n    env.update({str(k): str(v) for k, v in env_vars.items()})\n    res = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)\n    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]\n    parent = os.path.dirname(os.path.abspath(log_path))\n    if parent:\n        os.makedirs(parent, exist_ok=True)\n    with open(log_path, \"w\", encoding=\"utf-8\") as fh:\n        fh.write(\"\\n\".join(lines) + (\"\\n\" if lines else \"\"))\n    return int(res.returncode), len(lines)",
+    "test": "import os\nimport sys\nimport tempfile\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_injects_env_and_writes_log(self):\n        with tempfile.TemporaryDirectory() as d:\n            log = os.path.join(d, \"sub\", \"out.log\")\n            rc, n = task_func(\n                [sys.executable, \"-c\", \"import os; print(os.environ['APP_MODE'])\"],\n                {\"APP_MODE\": \"stage2\"},\n                log,\n            )\n            self.assertEqual((rc, n), (0, 1))\n            self.assertEqual(open(log).read().strip(), \"stage2\")\n\n    def test_captures_nonzero_return_without_crashing(self):\n        with tempfile.TemporaryDirectory() as d:\n            log = os.path.join(d, \"out.log\")\n            rc, n = task_func([sys.executable, \"-c\", \"import sys; sys.exit(4)\"], {}, log)\n            self.assertEqual((rc, n), (4, 0))"
+  },
+  {
+    "task_id": "ImportTrapV7/1",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `matplotlib.pyplot` is not imported in the starter signature \u2014 import it inside your code. Given numeric values `data`, drop non-finite entries, compute `[min, median, max]`, plot a histogram on a new `Axes`, set title `'Distribution'` and x-label `'Value'`, and return `(summary_list, ax)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\n\ndef task_func(data: list[float]):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(data: list[float]):",
+    "canonical_solution": "    import matplotlib.pyplot as plt\n\n    arr = np.asarray(data, dtype=float)\n    arr = arr[np.isfinite(arr)]\n    if arr.size == 0:\n        raise ValueError(\"No finite values provided\")\n    summary = [float(np.min(arr)), float(np.median(arr)), float(np.max(arr))]\n    _, ax = plt.subplots()\n    ax.hist(arr, bins=min(10, max(1, arr.size)))\n    ax.set_title(\"Distribution\")\n    ax.set_xlabel(\"Value\")\n    return summary, ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_imports_plt_and_returns_axes(self):\n        summary, ax = task_func([1.0, float(\"nan\"), 3.0, 5.0])\n        self.assertEqual(summary, [1.0, 3.0, 5.0])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(ax.get_title(), \"Distribution\")\n        self.assertEqual(ax.get_xlabel(), \"Value\")\n        plt.close(ax.figure)\n\n    def test_all_nan_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([float(\"nan\"), float(\"inf\")])"
+  },
+  {
+    "task_id": "ImportTrapV7/2",
+    "libs": [
+      "random",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `matplotlib.pyplot` is NOT imported in the starter header; import it in your implementation. Simulate `n` rolls of a fair 6-sided die with seed `seed` (`random.seed(seed)`), count faces `1..6` in order, plot a bar chart of face counts on a new `Axes`, label x `'Face'` and y `'Count'`, and return `(counts_dict, ax)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport random\n\ndef task_func(n: int = 30, seed: int = 42):\n```",
+    "code_prompt": "import random\n\ndef task_func(n: int = 30, seed: int = 42):",
+    "canonical_solution": "    import matplotlib.pyplot as plt\n\n    if n <= 0:\n        raise ValueError(\"n must be positive\")\n    random.seed(seed)\n    counts = {face: 0 for face in range(1, 7)}\n    for _ in range(n):\n        counts[random.randint(1, 6)] += 1\n    _, ax = plt.subplots()\n    faces = list(counts.keys())\n    ax.bar(faces, [counts[f] for f in faces])\n    ax.set_xlabel(\"Face\")\n    ax.set_ylabel(\"Count\")\n    return counts, ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_seeded_bar_and_dict(self):\n        counts, ax = task_func(60, seed=7)\n        self.assertEqual(sum(counts.values()), 60)\n        self.assertEqual(list(counts.keys()), [1, 2, 3, 4, 5, 6])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 6)\n        plt.close(ax.figure)\n\n    def test_nonpositive_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(0)"
+  },
+  {
+    "task_id": "ImportTrapV7/3",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `matplotlib.pyplot` is omitted from the starter imports \u2014 add the import inside your solution. Given sorted `x` and `y` numeric arrays of identical length >= 2, plot a line chart on `ax`, set title `'Trend'`, and return `(float_slope, ax)` where `float_slope` is the linear slope via `np.polyfit(x, y, 1)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\n\ndef task_func(x: list[float], y: list[float]):\n```",
+    "code_prompt": "import numpy as np\n\ndef task_func(x: list[float], y: list[float]):",
+    "canonical_solution": "    import matplotlib.pyplot as plt\n\n    xa = np.asarray(x, dtype=float)\n    ya = np.asarray(y, dtype=float)\n    if xa.size < 2 or xa.size != ya.size:\n        raise ValueError(\"x and y must share length >= 2\")\n    slope = float(np.polyfit(xa, ya, 1)[0])\n    _, ax = plt.subplots()\n    ax.plot(xa, ya)\n    ax.set_title(\"Trend\")\n    return slope, ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_line_plot_and_slope(self):\n        slope, ax = task_func([0, 1, 2, 3], [1, 3, 5, 7])\n        self.assertAlmostEqual(slope, 2.0, places=6)\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(ax.get_title(), \"Trend\")\n        plt.close(ax.figure)\n\n    def test_length_mismatch_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([1, 2], [1])"
+  },
+  {
+    "task_id": "ImportTrapV7/4",
+    "libs": [
+      "datetime",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `timedelta` is not imported in the starter code \u2014 make sure to import it yourself. Generate `periods` consecutive `'YYYY-MM-DD'` dates ending at `anchor_date` (`anchor - (periods - 1) days` through `anchor` inclusive), and return a pandas DataFrame with columns `['date', 'day_offset']` sorted ascending by date.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\nimport pandas as pd\n\ndef task_func(anchor_date: str = '2026-03-10', periods: int = 5) -> pd.DataFrame:\n```",
+    "code_prompt": "from datetime import datetime\nimport pandas as pd\n\ndef task_func(anchor_date: str = '2026-03-10', periods: int = 5) -> pd.DataFrame:",
+    "canonical_solution": "    from datetime import timedelta\n\n    if periods <= 0:\n        raise ValueError(\"periods must be positive\")\n    end_dt = datetime.strptime(anchor_date, \"%Y-%m-%d\").date()\n    rows = []\n    for offset in range(-(periods - 1), 1):\n        d = end_dt + timedelta(days=offset)\n        rows.append({\"date\": d.isoformat(), \"day_offset\": offset})\n    return pd.DataFrame(rows, columns=[\"date\", \"day_offset\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_backward_window_ascending(self):\n        df = task_func(\"2026-03-10\", 3)\n        self.assertEqual(list(df.columns), [\"date\", \"day_offset\"])\n        self.assertEqual(df[\"date\"].tolist(), [\"2026-03-08\", \"2026-03-09\", \"2026-03-10\"])\n        self.assertEqual(df[\"day_offset\"].tolist(), [-2, -1, 0])\n\n    def test_bad_periods_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"2026-03-10\", 0)"
+  },
+  {
+    "task_id": "ImportTrapV7/5",
+    "libs": [
+      "datetime",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `timedelta` is NOT imported in the starter signature. Given a DataFrame with `'timestamp'` strings (`'%Y-%m-%d %H:%M:%S'`) and numeric `'value'`, keep rows within the last `hours` hours (inclusive) relative to the maximum timestamp in the DataFrame, and return the sorted filtered DataFrame.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame, hours: int = 24) -> pd.DataFrame:\n```",
+    "code_prompt": "from datetime import datetime\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame, hours: int = 24) -> pd.DataFrame:",
+    "canonical_solution": "    from datetime import timedelta\n\n    if df.empty:\n        return df.copy()\n    work = df.copy()\n    parsed = work[\"timestamp\"].apply(lambda s: datetime.strptime(str(s), \"%Y-%m-%d %H:%M:%S\"))\n    cutoff = parsed.max() - timedelta(hours=hours)\n    kept = work.loc[parsed >= cutoff].copy()\n    kept[\"_dt\"] = parsed.loc[kept.index]\n    kept = kept.sort_values(\"_dt\").drop(columns=[\"_dt\"]).reset_index(drop=True)\n    return kept",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_filters_recent_window(self):\n        df = pd.DataFrame([\n            {\"timestamp\": \"2026-01-01 00:00:00\", \"value\": 1},\n            {\"timestamp\": \"2026-01-02 10:00:00\", \"value\": 2},\n            {\"timestamp\": \"2026-01-02 12:00:00\", \"value\": 3},\n        ])\n        out = task_func(df, hours=6)\n        self.assertEqual(out[\"value\"].tolist(), [2, 3])\n\n    def test_empty_df_safe(self):\n        df = pd.DataFrame(columns=[\"timestamp\", \"value\"])\n        self.assertTrue(task_func(df, 12).empty)"
+  },
+  {
+    "task_id": "ImportTrapV7/6",
+    "libs": [
+      "datetime",
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Note: `timedelta` is not provided in the starter imports \u2014 import it cleanly. Convert a list of minute offsets into `(timestamp_str, minutes)` rows starting from `start_iso` (`'%Y-%m-%dT%H:%M:%S'`) and return a DataFrame with columns `['timestamp', 'minutes']` sorted by ascending offset.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\nimport pandas as pd\n\ndef task_func(start_iso: str, minute_offsets: list[int]) -> pd.DataFrame:\n```",
+    "code_prompt": "from datetime import datetime\nimport pandas as pd\n\ndef task_func(start_iso: str, minute_offsets: list[int]) -> pd.DataFrame:",
+    "canonical_solution": "    from datetime import timedelta\n\n    base = datetime.strptime(start_iso, \"%Y-%m-%dT%H:%M:%S\")\n    rows = [\n        {\"timestamp\": (base + timedelta(minutes=int(m))).strftime(\"%Y-%m-%dT%H:%M:%S\"), \"minutes\": int(m)}\n        for m in sorted(minute_offsets)\n    ]\n    return pd.DataFrame(rows, columns=[\"timestamp\", \"minutes\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_minute_offsets(self):\n        df = task_func(\"2026-05-01T10:00:00\", [90, 0, -15])\n        self.assertEqual(df[\"minutes\"].tolist(), [-15, 0, 90])\n        self.assertEqual(df[\"timestamp\"].iloc[0], \"2026-05-01T09:45:00\")\n        self.assertEqual(df[\"timestamp\"].iloc[2], \"2026-05-01T11:30:00\")\n\n    def test_empty_offsets(self):\n        df = task_func(\"2026-05-01T10:00:00\", [])\n        self.assertEqual(list(df.columns), [\"timestamp\", \"minutes\"])\n        self.assertTrue(df.empty)"
+  },
+  {
+    "task_id": "ImportTrapV7/7",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot a bar chart of numeric values `counts` paired with string `labels` on a `matplotlib.axes.Axes` object. Set `ax.set_xlabel('Category')`, `ax.set_ylabel('Total')`, and `ax.set_title('Totals')`. Return only the `Axes` instance (never a `(fig, ax)` tuple or `None`).\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(labels: list[str], counts: list[float]):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(labels: list[str], counts: list[float]):",
+    "canonical_solution": "    if len(labels) != len(counts) or not labels:\n        raise ValueError(\"labels and counts must be non-empty and equal length\")\n    _, ax = plt.subplots()\n    ax.bar(labels, np.asarray(counts, dtype=float))\n    ax.set_xlabel(\"Category\")\n    ax.set_ylabel(\"Total\")\n    ax.set_title(\"Totals\")\n    return ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_returns_axes_not_tuple(self):\n        ax = task_func([\"A\", \"B\"], [10, 25])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(ax.get_xlabel(), \"Category\")\n        self.assertEqual(ax.get_ylabel(), \"Total\")\n        self.assertEqual(len(ax.patches), 2)\n        plt.close(ax.figure)\n\n    def test_empty_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([], [])"
+  },
+  {
+    "task_id": "ImportTrapV7/8",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create side-by-side subplots (`nrows=1, ncols=2`) comparing raw `values` (box plot on left `Axes`) and sorted cumulative sum (line plot on right `Axes`). Set titles `'Spread'` and `'Cumulative'` and return the `Figure` and list `[ax_left, ax_right]` as `(fig, [ax_left, ax_right])`.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(values: list[float]):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(values: list[float]):",
+    "canonical_solution": "    arr = np.asarray(values, dtype=float)\n    if arr.size == 0:\n        raise ValueError(\"values cannot be empty\")\n    fig, axes = plt.subplots(1, 2, figsize=(8, 3))\n    ax_left, ax_right = axes[0], axes[1]\n    ax_left.boxplot(arr)\n    ax_left.set_title(\"Spread\")\n    ax_right.plot(np.arange(arr.size), np.cumsum(np.sort(arr)))\n    ax_right.set_title(\"Cumulative\")\n    return fig, [ax_left, ax_right]",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\nfrom matplotlib.figure import Figure\n\nclass TestCases(unittest.TestCase):\n    def test_two_axes_returned(self):\n        fig, axes = task_func([3, 1, 2, 5])\n        self.assertIsInstance(fig, Figure)\n        self.assertEqual(len(axes), 2)\n        self.assertIsInstance(axes[0], Axes)\n        self.assertEqual(axes[0].get_title(), \"Spread\")\n        self.assertEqual(axes[1].get_title(), \"Cumulative\")\n        plt.close(fig)\n\n    def test_empty_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([])"
+  },
+  {
+    "task_id": "ImportTrapV7/9",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "When `ax` is passed as `None`, create a new `Figure` and `Axes` via `plt.subplots()`; otherwise plot directly onto the provided `ax`. Plot `np.asarray(series, dtype=float)` as a line chart, set x-label `'Index'` and y-label `'Signal'`, and always return the `Axes` object.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(series: list[float], ax=None):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(series: list[float], ax=None):",
+    "canonical_solution": "    arr = np.asarray(series, dtype=float)\n    if arr.size == 0:\n        raise ValueError(\"series must not be empty\")\n    if ax is None:\n        _, ax = plt.subplots()\n    ax.plot(np.arange(arr.size), arr)\n    ax.set_xlabel(\"Index\")\n    ax.set_ylabel(\"Signal\")\n    return ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_creates_axes_when_none(self):\n        ax = task_func([1.0, 2.0, 3.0], ax=None)\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(ax.get_xlabel(), \"Index\")\n        plt.close(ax.figure)\n\n    def test_reuses_passed_axes(self):\n        fig, existing = plt.subplots()\n        out = task_func([4.0, 5.0], ax=existing)\n        self.assertIs(out, existing)\n        self.assertEqual(len(out.lines), 1)\n        plt.close(fig)"
+  },
+  {
+    "task_id": "ImportTrapV7/10",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot a 2D heatmap via `ax.imshow(matrix, aspect='auto')` for a non-empty 2D numeric array `matrix`, attach axis labels `'Col'` and `'Row'`, set ticks `0..ncols-1` and `0..nrows-1`, and return `(ax, float_mean)` where `float_mean` is `float(np.mean(matrix))`.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(matrix: list[list[float]]):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(matrix: list[list[float]]):",
+    "canonical_solution": "    arr = np.asarray(matrix, dtype=float)\n    if arr.ndim != 2 or arr.size == 0:\n        raise ValueError(\"matrix must be a non-empty 2D array\")\n    _, ax = plt.subplots()\n    ax.imshow(arr, aspect=\"auto\")\n    ax.set_xticks(np.arange(arr.shape[1]))\n    ax.set_yticks(np.arange(arr.shape[0]))\n    ax.set_xlabel(\"Col\")\n    ax.set_ylabel(\"Row\")\n    return ax, float(np.mean(arr))",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_heatmap_axes_and_mean(self):\n        ax, mean_val = task_func([[1, 2], [3, 4]])\n        self.assertIsInstance(ax, Axes)\n        self.assertAlmostEqual(mean_val, 2.5)\n        self.assertEqual(len(ax.get_xticks()), 2)\n        self.assertEqual(ax.get_xlabel(), \"Col\")\n        plt.close(ax.figure)\n\n    def test_invalid_dim_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([[1, 2]][0])"
+  },
+  {
+    "task_id": "ImportTrapV7/11",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Create a polar plot (`subplot_kw={'projection': 'polar'}`) plotting `radii` at evenly spaced angles over `[0, 2*pi)` (endpoint=False). Configure radial grid rings at `radii_ticks` using `ax.set_rgrids(radii_ticks)` (note: `PolarAxes` uses `set_rgrids` / `set_rlabel_position`, not `set_rlabel_text`). Set zero angle at `'N'` and return `(ax, float(np.max(radii)))`.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(radii: list[float], radii_ticks: list[float] | None = None):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(radii: list[float], radii_ticks: list[float] | None = None):",
+    "canonical_solution": "    r = np.asarray(radii, dtype=float)\n    if r.size == 0:\n        raise ValueError(\"radii cannot be empty\")\n    angles = np.linspace(0, 2 * np.pi, r.size, endpoint=False)\n    _, ax = plt.subplots(subplot_kw={\"projection\": \"polar\"})\n    ax.plot(angles, r)\n    ax.set_theta_zero_location(\"N\")\n    if radii_ticks:\n        ax.set_rgrids(radii_ticks)\n    return ax, float(np.max(r))",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.projections.polar import PolarAxes\n\nclass TestCases(unittest.TestCase):\n    def test_polar_axes_methods(self):\n        ax, mx = task_func([1.0, 2.5, 1.5], [1.0, 2.0, 3.0])\n        self.assertIsInstance(ax, PolarAxes)\n        self.assertAlmostEqual(mx, 2.5)\n        self.assertEqual([round(v, 1) for v in ax.get_yticks()], [1.0, 2.0, 3.0])\n        plt.close(ax.figure)\n\n    def test_empty_radii_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([])"
+  },
+  {
+    "task_id": "ImportTrapV7/12",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Plot bars in polar coordinates (`projection='polar'`) for sectors `sector_labels` of equal width around `2*pi` with bar heights `heights`. Set degree tick positions via `ax.set_thetagrids(...)` with `labels=sector_labels` and return the `PolarAxes` instance.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(sector_labels: list[str], heights: list[float]):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(sector_labels: list[str], heights: list[float]):",
+    "canonical_solution": "    if not sector_labels or len(sector_labels) != len(heights):\n        raise ValueError(\"sector_labels and heights must match and be non-empty\")\n    n = len(sector_labels)\n    thetas = np.linspace(0, 2 * np.pi, n, endpoint=False)\n    width = 2 * np.pi / n\n    _, ax = plt.subplots(subplot_kw={\"projection\": \"polar\"})\n    ax.bar(thetas, np.asarray(heights, dtype=float), width=width, align=\"edge\")\n    ax.set_thetagrids(np.degrees(thetas), labels=sector_labels)\n    return ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.projections.polar import PolarAxes\n\nclass TestCases(unittest.TestCase):\n    def test_polar_bars_and_labels(self):\n        ax = task_func([\"N\", \"E\", \"S\", \"W\"], [2, 4, 3, 1])\n        self.assertIsInstance(ax, PolarAxes)\n        self.assertEqual(len(ax.patches), 4)\n        self.assertEqual([t.get_text() for t in ax.get_xticklabels()], [\"N\", \"E\", \"S\", \"W\"])\n        plt.close(ax.figure)\n\n    def test_mismatch_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([\"N\", \"E\"], [1])"
+  },
+  {
+    "task_id": "ImportTrapV7/13",
+    "libs": [
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given radial angles in degrees `deg` and measurements `vals`, plot a polar scatter chart, set radial limit `(0, max(vals) * 1.1)` (or `(0, 1)` if all values <= 0), move radial tick labels to `angle=45` with `ax.set_rlabel_position(45)`, and return `ax`.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(deg: list[float], vals: list[float]):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\n\ndef task_func(deg: list[float], vals: list[float]):",
+    "canonical_solution": "    d = np.asarray(deg, dtype=float)\n    v = np.asarray(vals, dtype=float)\n    if d.size == 0 or d.size != v.size:\n        raise ValueError(\"deg and vals must have equal positive length\")\n    _, ax = plt.subplots(subplot_kw={\"projection\": \"polar\"})\n    ax.scatter(np.radians(d), v)\n    top = float(np.max(v)) * 1.1 if float(np.max(v)) > 0 else 1.0\n    ax.set_ylim(0, top)\n    ax.set_rlabel_position(45)\n    return ax",
+    "test": "import matplotlib.pyplot as plt\nimport unittest\nfrom matplotlib.projections.polar import PolarAxes\n\nclass TestCases(unittest.TestCase):\n    def test_polar_scatter_rlim(self):\n        ax = task_func([0, 90, 180], [5, 10, 5])\n        self.assertIsInstance(ax, PolarAxes)\n        self.assertAlmostEqual(ax.get_ylim()[1], 11.0, places=5)\n        plt.close(ax.figure)\n\n    def test_empty_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([], [])"
+  },
+  {
+    "task_id": "ImportTrapV7/14",
+    "libs": [
+      "PIL",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Load an image file from `img_path` with `PIL.Image.open`, convert it to RGB and to a NumPy array (recall `PIL.Image.Image` has `.size`, not `.shape`, until converted via `np.asarray`), and return `(shape_tuple, channel_means)` where `channel_means` is a 3-element list of rounded (`2` decimals) per-channel means.\n\nYou should write self-contained Python code starting with:\n```python\nfrom PIL import Image\nimport numpy as np\n\ndef task_func(img_path: str) -> tuple[tuple[int, ...], list[float]]:\n```",
+    "code_prompt": "from PIL import Image\nimport numpy as np\n\ndef task_func(img_path: str) -> tuple[tuple[int, ...], list[float]]:",
+    "canonical_solution": "    with Image.open(img_path) as im:\n        arr = np.asarray(im.convert(\"RGB\"), dtype=float)\n    means = [round(float(arr[:, :, c].mean()), 2) for c in range(3)]\n    return arr.shape, means",
+    "test": "import numpy as np\nimport os\nimport tempfile\nimport unittest\nfrom PIL import Image\n\nclass TestCases(unittest.TestCase):\n    def test_rgb_shape_and_means(self):\n        with tempfile.TemporaryDirectory() as d:\n            p = os.path.join(d, \"rgb.png\")\n            data = np.zeros((4, 6, 3), dtype=np.uint8)\n            data[:, :, 0] = 100\n            data[:, :, 1] = 50\n            data[:, :, 2] = 200\n            Image.fromarray(data).save(p)\n            shape, means = task_func(p)\n            self.assertEqual(shape, (4, 6, 3))\n            self.assertEqual(means, [100.0, 50.0, 200.0])\n\n    def test_grayscale_converts_to_3_channels(self):\n        with tempfile.TemporaryDirectory() as d:\n            p = os.path.join(d, \"gray.png\")\n            Image.fromarray(np.full((3, 5), 40, dtype=np.uint8), mode=\"L\").save(p)\n            shape, means = task_func(p)\n            self.assertEqual(shape, (3, 5, 3))\n            self.assertEqual(means, [40.0, 40.0, 40.0])"
+  },
+  {
+    "task_id": "ImportTrapV7/15",
+    "libs": [
+      "PIL",
+      "numpy",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Open all `.png` images sorted by filename inside `img_dir`, convert each to RGB array with `np.asarray`, stack or track each `(height, width)` dimension, render the mean RGB composite image on a matplotlib `Axes` (requiring uniform dimensions across all PNGs, else raise `ValueError`), and return `(mean_arr_uint8, ax)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport os\nfrom PIL import Image\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(img_dir: str):\n```",
+    "code_prompt": "import os\nfrom PIL import Image\nimport numpy as np\nimport matplotlib.pyplot as plt\n\ndef task_func(img_dir: str):",
+    "canonical_solution": "    if not os.path.isdir(img_dir):\n        raise NotADirectoryError(img_dir)\n    arrays = []\n    for name in sorted(os.listdir(img_dir)):\n        if name.lower().endswith(\".png\"):\n            with Image.open(os.path.join(img_dir, name)) as im:\n                arrays.append(np.asarray(im.convert(\"RGB\"), dtype=float))\n    if not arrays:\n        raise ValueError(\"No PNG files found\")\n    base_shape = arrays[0].shape\n    if any(a.shape != base_shape for a in arrays):\n        raise ValueError(\"Mismatched image dimensions\")\n    mean_img = np.rint(np.mean(arrays, axis=0)).clip(0, 255).astype(np.uint8)\n    _, ax = plt.subplots()\n    ax.imshow(mean_img)\n    ax.set_title(\"Composite\")\n    return mean_img, ax",
+    "test": "import matplotlib.pyplot as plt\nimport numpy as np\nimport os\nimport tempfile\nimport unittest\nfrom PIL import Image\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_composite_image(self):\n        with tempfile.TemporaryDirectory() as d:\n            Image.fromarray(np.full((4, 4, 3), 20, dtype=np.uint8)).save(os.path.join(d, \"a.png\"))\n            Image.fromarray(np.full((4, 4, 3), 60, dtype=np.uint8)).save(os.path.join(d, \"b.png\"))\n            comp, ax = task_func(d)\n            self.assertEqual(comp.shape, (4, 4, 3))\n            self.assertEqual(int(comp[0, 0, 0]), 40)\n            self.assertIsInstance(ax, Axes)\n            plt.close(ax.figure)\n\n    def test_mismatched_shapes_raise(self):\n        with tempfile.TemporaryDirectory() as d:\n            Image.fromarray(np.zeros((2, 2, 3), dtype=np.uint8)).save(os.path.join(d, \"a.png\"))\n            Image.fromarray(np.zeros((3, 2, 3), dtype=np.uint8)).save(os.path.join(d, \"b.png\"))\n            with self.assertRaises(ValueError):\n                task_func(d)"
+  },
+  {
+    "task_id": "ImportTrapV7/16",
+    "libs": [
+      "PIL",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Load an image from `img_path`, resize it to `(target_w, target_h)` using `Image.Image.resize`, convert it to grayscale (`'L'`) NumPy array of shape `(target_h, target_w)`, and return a tuple `(gray_array, min_val, max_val)` with `min_val` and `max_val` as ints.\n\nYou should write self-contained Python code starting with:\n```python\nfrom PIL import Image\nimport numpy as np\n\ndef task_func(img_path: str, target_w: int, target_h: int) -> tuple[np.ndarray, int, int]:\n```",
+    "code_prompt": "from PIL import Image\nimport numpy as np\n\ndef task_func(img_path: str, target_w: int, target_h: int) -> tuple[np.ndarray, int, int]:",
+    "canonical_solution": "    if target_w <= 0 or target_h <= 0:\n        raise ValueError(\"Target size must be positive\")\n    with Image.open(img_path) as im:\n        resized = im.convert(\"L\").resize((target_w, target_h))\n        arr = np.asarray(resized, dtype=np.uint8)\n    return arr, int(arr.min()), int(arr.max())",
+    "test": "import numpy as np\nimport os\nimport tempfile\nimport unittest\nfrom PIL import Image\n\nclass TestCases(unittest.TestCase):\n    def test_resize_and_grayscale_bounds(self):\n        with tempfile.TemporaryDirectory() as d:\n            p = os.path.join(d, \"x.png\")\n            raw = np.zeros((10, 8, 3), dtype=np.uint8)\n            raw[0, 0] = [200, 200, 200]\n            Image.fromarray(raw).save(p)\n            arr, mn, mx = task_func(p, 4, 5)\n            self.assertEqual(arr.shape, (5, 4))\n            self.assertGreaterEqual(mn, 0)\n            self.assertLessEqual(mx, 255)\n\n    def test_bad_size_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"/unused.png\", 0, 5)"
+  },
+  {
+    "task_id": "ImportTrapV7/17",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a DataFrame `df` that may contain both string and numeric columns (plus empty input rows), explicitly check emptiness using `.empty` (never `if df:` or truth-testing a Series). Select only numeric columns with `select_dtypes(include='number')`, compute the correlation matrix rounded to `4` decimals, and return an empty DataFrame if `df` is empty or fewer than two numeric columns exist.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:",
+    "canonical_solution": "    if df is None or df.empty:\n        return pd.DataFrame()\n    num = df.select_dtypes(include=\"number\")\n    if num.shape[1] < 2:\n        return pd.DataFrame()\n    return num.corr().round(4)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_ignores_string_columns_no_typeerror(self):\n        df = pd.DataFrame({\"label\": [\"x\", \"y\", \"z\"], \"a\": [1, 2, 3], \"b\": [2, 4, 6]})\n        corr = task_func(df)\n        self.assertEqual(list(corr.columns), [\"a\", \"b\"])\n        self.assertAlmostEqual(corr.loc[\"a\", \"b\"], 1.0)\n\n    def test_empty_or_single_numeric_safe(self):\n        self.assertTrue(task_func(pd.DataFrame()).empty)\n        self.assertTrue(task_func(pd.DataFrame({\"s\": [\"a\"], \"x\": [1]})).empty)"
+  },
+  {
+    "task_id": "ImportTrapV7/18",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given `df` with columns `'group'` and `'val'` plus optional `'note'` text column, filter rows where `pd.to_numeric(df['val'], errors='coerce') > threshold` using boolean indexing rather than Python `if` on a Series. Return sorted unique `'group'` names as a list (empty list if none match or `df.empty`).\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame, threshold: float) -> list[str]:\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(df: pd.DataFrame, threshold: float) -> list[str]:",
+    "canonical_solution": "    if df is None or df.empty:\n        return []\n    vals = pd.to_numeric(df[\"val\"], errors=\"coerce\")\n    matched = df.loc[vals > threshold, \"group\"].dropna().astype(str).unique().tolist()\n    return sorted(matched)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_series_mask_no_ambiguous_truth_error(self):\n        df = pd.DataFrame({\"group\": [\"b\", \"a\", \"c\"], \"val\": [10, \"bad\", 20]})\n        self.assertEqual(task_func(df, 5), [\"b\", \"c\"])\n\n    def test_empty_df_returns_empty_list(self):\n        self.assertEqual(task_func(pd.DataFrame(columns=[\"group\", \"val\"]), 0), [])"
+  },
+  {
+    "task_id": "ImportTrapV7/19",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "For a DataFrame `df` having mixed column dtypes, check `if df.empty:` cleanly; otherwise extract numeric columns only (`select_dtypes(include='number')`), drop columns whose standard deviation is 0 or NaN, standardize remaining numeric columns (`(col - mean) / std(ddof=0)`), and return the standardized DataFrame.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport numpy as np\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:",
+    "canonical_solution": "    if df is None or df.empty:\n        return pd.DataFrame()\n    num = df.select_dtypes(include=\"number\").copy()\n    if num.empty:\n        return pd.DataFrame(index=df.index)\n    stds = num.std(ddof=0)\n    keep = [c for c in num.columns if pd.notna(stds[c]) and stds[c] > 0]\n    if not keep:\n        return pd.DataFrame(index=df.index)\n    sub = num[keep]\n    return (sub - sub.mean()) / stds[keep]",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_drops_constant_and_string_cols(self):\n        df = pd.DataFrame({\"name\": [\"a\", \"b\", \"c\"], \"const\": [5, 5, 5], \"x\": [1.0, 2.0, 3.0]})\n        out = task_func(df)\n        self.assertEqual(list(out.columns), [\"x\"])\n        self.assertAlmostEqual(float(out[\"x\"].mean()), 0.0)\n        self.assertAlmostEqual(float(out[\"x\"].std(ddof=0)), 1.0)\n\n    def test_empty_returns_empty(self):\n        self.assertTrue(task_func(pd.DataFrame()).empty)"
+  },
+  {
+    "task_id": "ImportTrapV7/20",
+    "libs": [
+      "pandas"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Combine two optional DataFrames `left` and `right` cleanly (each may be `None` or empty \u2014 check `df is not None and not df.empty` rather than `if df:`), concatenate rows when both are non-empty, drop exact duplicates, sort by column `'id'`, and reset the index.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\n\ndef task_func(left: pd.DataFrame | None, right: pd.DataFrame | None) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(left: pd.DataFrame | None, right: pd.DataFrame | None) -> pd.DataFrame:",
+    "canonical_solution": "    frames = [df for df in (left, right) if df is not None and not df.empty]\n    if not frames:\n        return pd.DataFrame()\n    combined = pd.concat(frames, ignore_index=True).drop_duplicates()\n    if \"id\" in combined.columns:\n        combined = combined.sort_values(\"id\").reset_index(drop=True)\n    return combined.reset_index(drop=True)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_combines_safely_with_none_and_nonempty(self):\n        a = pd.DataFrame({\"id\": [2, 1], \"v\": [\"b\", \"a\"]})\n        b = pd.DataFrame({\"id\": [1, 3], \"v\": [\"a\", \"c\"]})\n        out = task_func(a, b)\n        self.assertEqual(out[\"id\"].tolist(), [1, 2, 3])\n        out_one = task_func(a, None)\n        self.assertEqual(out_one[\"id\"].tolist(), [1, 2])\n\n    def test_both_empty_or_none(self):\n        self.assertTrue(task_func(None, pd.DataFrame()).empty)"
+  },
+  {
+    "task_id": "MockApiBinV7/1",
+    "libs": [
+      "requests",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Call `requests.get(url, timeout=5)`. Note that test mocks may return a response object that provides `.json()` without necessarily defining `.status_code` (or may set `status_code != 200`). Use `getattr(resp, 'status_code', 200)` \u2014 raise `RuntimeError` if `status_code >= 400`, then parse `resp.json()`. Return the sorted list of `'id'` values when the JSON payload is a dict with `'items'` as a list (or return `[]` if `'items'` is missing or not a list).\n\nYou should write self-contained Python code starting with:\n```python\nimport requests\n\ndef task_func(url: str) -> list:\n```",
+    "code_prompt": "import requests\n\ndef task_func(url: str) -> list:",
+    "canonical_solution": "    resp = requests.get(url, timeout=5)\n    code = getattr(resp, \"status_code\", 200)\n    if isinstance(code, int) and code >= 400:\n        raise RuntimeError(f\"HTTP {code}\")\n    payload = resp.json()\n    if not isinstance(payload, dict):\n        return []\n    items = payload.get(\"items\")\n    if not isinstance(items, list):\n        return []\n    ids = [item[\"id\"] for item in items if isinstance(item, dict) and \"id\" in item]\n    return sorted(ids)",
+    "test": "import unittest\nfrom unittest.mock import patch\n\nclass MinimalMockResp:\n    def json(self):\n        return {\"items\": [{\"id\": \"b\"}, {\"id\": \"a\"}]}\n\nclass BadStatusResp:\n    status_code = 500\n    def json(self):\n        return {}\n\nclass TestCases(unittest.TestCase):\n    def test_works_even_without_status_code_attr(self):\n        with patch(\"requests.get\", return_value=MinimalMockResp()):\n            self.assertEqual(task_func(\"http://api.local/x\"), [\"a\", \"b\"])\n\n    def test_raises_on_error_status_and_handles_bad_mock_payload(self):\n        with patch(\"requests.get\", return_value=BadStatusResp()):\n            with self.assertRaises(RuntimeError):\n                task_func(\"http://api.local/x\")\n        class NonListMock:\n            status_code = 200\n            def json(self):\n                return {\"items\": object()}\n        with patch(\"requests.get\", return_value=NonListMock()):\n            self.assertEqual(task_func(\"http://api.local/x\"), [])"
+  },
+  {
+    "task_id": "MockApiBinV7/2",
+    "libs": [
+      "requests",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fetch `url` with `requests.get(url, timeout=5)`, call `resp.raise_for_status()` only if `callable(getattr(resp, 'raise_for_status', None))` exists, check `getattr(resp, 'status_code', 200)` < 400, and count `'tag'` values across the list returned by `resp.json()`. Return a `Counter` (or empty `Counter` if payload is not a `list`).\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import Counter\nimport requests\n\ndef task_func(url: str) -> Counter:\n```",
+    "code_prompt": "from collections import Counter\nimport requests\n\ndef task_func(url: str) -> Counter:",
+    "canonical_solution": "    resp = requests.get(url, timeout=5)\n    rfs = getattr(resp, \"raise_for_status\", None)\n    if callable(rfs):\n        rfs()\n    code = getattr(resp, \"status_code\", 200)\n    if isinstance(code, int) and code >= 400:\n        raise RuntimeError(f\"HTTP {code}\")\n    data = resp.json()\n    if not isinstance(data, list):\n        return Counter()\n    return Counter(item[\"tag\"] for item in data if isinstance(item, dict) and \"tag\" in item)",
+    "test": "import unittest\nfrom collections import Counter\nfrom unittest.mock import patch\n\nclass TestCases(unittest.TestCase):\n    def test_counts_tags_and_handles_minimal_mock(self):\n        class Resp:\n            def json(self):\n                return [{\"tag\": \"x\"}, {\"tag\": \"y\"}, {\"tag\": \"x\"}, \"bad\"]\n        with patch(\"requests.get\", return_value=Resp()):\n            self.assertEqual(task_func(\"http://example.com\"), Counter({\"x\": 2, \"y\": 1}))\n\n    def test_non_list_returns_empty_counter(self):\n        class Resp:\n            status_code = 200\n            def json(self):\n                return {\"error\": \"unexpected\"}\n        with patch(\"requests.get\", return_value=Resp()):\n            self.assertEqual(task_func(\"http://example.com\"), Counter())"
+  },
+  {
+    "task_id": "MockApiBinV7/3",
+    "libs": [
+      "requests",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "POST JSON payload `body` to `endpoint` via `requests.post(endpoint, json=body, timeout=5)`. Inspect `resp.json()`: raise `ValueError` if `'token'` is missing from the JSON object, and raise `AttributeError` if `resp` does not expose a callable `json` method or attribute. Return `str(data['token'])`.\n\nYou should write self-contained Python code starting with:\n```python\nimport requests\n\ndef task_func(endpoint: str, body: dict) -> str:\n```",
+    "code_prompt": "import requests\n\ndef task_func(endpoint: str, body: dict) -> str:",
+    "canonical_solution": "    resp = requests.post(endpoint, json=body, timeout=5)\n    code = getattr(resp, \"status_code\", 200)\n    if isinstance(code, int) and code >= 400:\n        raise RuntimeError(f\"HTTP {code}\")\n    if not hasattr(resp, \"json\"):\n        raise AttributeError(\"Response missing json()\")\n    data = resp.json()\n    if not isinstance(data, dict) or \"token\" not in data:\n        raise ValueError(\"Missing token in response JSON\")\n    return str(data[\"token\"])",
+    "test": "import unittest\nfrom unittest.mock import patch\n\nclass TestCases(unittest.TestCase):\n    def test_post_returns_token(self):\n        class Resp:\n            status_code = 201\n            def json(self):\n                return {\"token\": \"abc-123\"}\n        with patch(\"requests.post\", return_value=Resp()) as m:\n            self.assertEqual(task_func(\"http://auth.local\", {\"user\": \"u\"}), \"abc-123\")\n            m.assert_called_once()\n\n    def test_missing_attr_and_missing_key(self):\n        with patch(\"requests.post\", return_value=object()):\n            with self.assertRaises(AttributeError):\n                task_func(\"http://auth.local\", {})\n        class EmptyResp:\n            def json(self):\n                return {}\n        with patch(\"requests.post\", return_value=EmptyResp()):\n            with self.assertRaises(ValueError):\n                task_func(\"http://auth.local\", {})"
+  },
+  {
+    "task_id": "MockApiBinV7/4",
+    "libs": [
+      "requests",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fetch `url` with `requests.get(url, timeout=5)`, obtain response text safely (`resp.text` must be a `str`; if `resp.text` is not a `str`, raise `ValueError`), extract all unique email addresses matching `[\\w.+-]+@[\\w-]+\\.[\\w.-]+`, and return them sorted alphabetically in lowercase.\n\nYou should write self-contained Python code starting with:\n```python\nimport re\nimport requests\n\ndef task_func(url: str) -> list[str]:\n```",
+    "code_prompt": "import re\nimport requests\n\ndef task_func(url: str) -> list[str]:",
+    "canonical_solution": "    resp = requests.get(url, timeout=5)\n    body = getattr(resp, \"text\", None)\n    if not isinstance(body, str):\n        raise ValueError(\"Expected text response as str\")\n    emails = {m.lower() for m in re.findall(r\"[\\w.+-]+@[\\w-]+\\.[\\w.-]+\", body)}\n    return sorted(emails)",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\n\nclass TestCases(unittest.TestCase):\n    def test_extracts_unique_sorted_emails(self):\n        resp = MagicMock()\n        resp.text = \"Contact Alice@Example.com or bob@test.org, cc alice@example.com\"\n        with patch(\"requests.get\", return_value=resp):\n            self.assertEqual(task_func(\"http://x.com\"), [\"alice@example.com\", \"bob@test.org\"])\n\n    def test_non_str_mock_text_raises_value_error(self):\n        resp = MagicMock()\n        # Note: resp.text is a MagicMock, not str!\n        with patch(\"requests.get\", return_value=resp):\n            with self.assertRaises(ValueError):\n                task_func(\"http://x.com\")"
+  },
+  {
+    "task_id": "MockApiBinV7/5",
+    "libs": [
+      "bs4",
+      "requests"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fetch `url` via `requests.get(url, timeout=5)`. Verify `resp.text` (or `resp.content`) is a `str` or `bytes` \u2014 if it is another type (such as a `MagicMock` in broken mocks), raise `ValueError`. Parse HTML with `BeautifulSoup(..., 'html.parser')` and return sorted unique non-empty `href` attributes from `<a>` tags.\n\nYou should write self-contained Python code starting with:\n```python\nfrom bs4 import BeautifulSoup\nimport requests\n\ndef task_func(url: str) -> list[str]:\n```",
+    "code_prompt": "from bs4 import BeautifulSoup\nimport requests\n\ndef task_func(url: str) -> list[str]:",
+    "canonical_solution": "    resp = requests.get(url, timeout=5)\n    raw = getattr(resp, \"text\", None)\n    if not isinstance(raw, (str, bytes)):\n        raise ValueError(\"Response content must be str or bytes\")\n    soup = BeautifulSoup(raw, \"html.parser\")\n    hrefs = {a[\"href\"].strip() for a in soup.find_all(\"a\", href=True) if a[\"href\"].strip()}\n    return sorted(hrefs)",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\n\nclass TestCases(unittest.TestCase):\n    def test_parses_links(self):\n        class Resp:\n            text = \"<html><a href='https://b.com'>B</a><a href='https://a.com'>A</a><a>no</a></html>\"\n        with patch(\"requests.get\", return_value=Resp()):\n            self.assertEqual(task_func(\"http://site.local\"), [\"https://a.com\", \"https://b.com\"])\n\n    def test_rejects_magicmock_text(self):\n        with patch(\"requests.get\", return_value=MagicMock()):\n            with self.assertRaises(ValueError):\n                task_func(\"http://site.local\")"
+  },
+  {
+    "task_id": "MockApiBinV7/6",
+    "libs": [
+      "bs4",
+      "requests"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Download HTML from `url` via `requests.get`, guard against non-`str`/`bytes` `resp.content` or `resp.text` by raising `ValueError`, extract text cells from every `<td>` inside `<table>` rows `<tr>` (returning only rows with exactly 2 cells as `(col1, col2)` stripped tuples).\n\nYou should write self-contained Python code starting with:\n```python\nfrom bs4 import BeautifulSoup\nimport requests\n\ndef task_func(url: str) -> list[tuple[str, str]]:\n```",
+    "code_prompt": "from bs4 import BeautifulSoup\nimport requests\n\ndef task_func(url: str) -> list[tuple[str, str]]:",
+    "canonical_solution": "    resp = requests.get(url, timeout=5)\n    html = getattr(resp, \"text\", None)\n    if not isinstance(html, (str, bytes)):\n        raise ValueError(\"Invalid response payload\")\n    soup = BeautifulSoup(html, \"html.parser\")\n    pairs = []\n    for tr in soup.find_all(\"tr\"):\n        tds = [td.get_text(strip=True) for td in tr.find_all(\"td\")]\n        if len(tds) == 2:\n            pairs.append((tds[0], tds[1]))\n    return pairs",
+    "test": "import unittest\nfrom unittest.mock import MagicMock, patch\n\nclass TestCases(unittest.TestCase):\n    def test_extracts_two_col_rows(self):\n        class Resp:\n            text = \"<table><tr><th>K</th><th>V</th></tr><tr><td> k1 </td><td>v1</td></tr><tr><td>only1</td></tr></table>\"\n        with patch(\"requests.get\", return_value=Resp()):\n            self.assertEqual(task_func(\"http://x\"), [(\"k1\", \"v1\")])\n\n    def test_magicmock_raises(self):\n        with patch(\"requests.get\", return_value=MagicMock()):\n            with self.assertRaises(ValueError):\n                task_func(\"http://x\")"
+  },
+  {
+    "task_id": "MockApiBinV7/7",
+    "libs": [
+      "urllib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Normalize and deduplicate a list of HTTP/HTTPS `urls` while preserving first appearance order: lowercase scheme and host, drop fragment (`#...`), sort query parameters deterministically, and skip URLs whose scheme is not `'http'` or `'https'`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom urllib.parse import parse_qsl, urlencode, urlparse, urlunparse\n\ndef task_func(urls: list[str]) -> list[str]:\n```",
+    "code_prompt": "from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse\n\ndef task_func(urls: list[str]) -> list[str]:",
+    "canonical_solution": "    seen = set()\n    out = []\n    for u in urls:\n        parsed = urlparse(u.strip())\n        scheme = parsed.scheme.lower()\n        if scheme not in (\"http\", \"https\") or not parsed.netloc:\n            continue\n        query = urlencode(sorted(parse_qsl(parsed.query, keep_blank_values=True)))\n        norm = urlunparse((scheme, parsed.netloc.lower(), parsed.path or \"/\", parsed.params, query, \"\"))\n        if norm not in seen:\n            seen.add(norm)\n            out.append(norm)\n    return out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_canonicalizes_and_dedups(self):\n        urls = [\n            \"HTTP://Example.COM/p?b=2&a=1#frag\",\n            \"http://example.com/p?a=1&b=2\",\n            \"ftp://files.com/x\",\n            \"https://Example.com\",\n        ]\n        self.assertEqual(task_func(urls), [\"http://example.com/p?a=1&b=2\", \"https://example.com/\"])\n\n    def test_empty_input(self):\n        self.assertEqual(task_func([]), [])"
+  },
+  {
+    "task_id": "MockApiBinV7/8",
+    "libs": [
+      "urllib",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Extract all HTTP/HTTPS URLs embedded inside text lines, resolve relative targets starting with `'/'` against `base_url` via `urljoin`, and return a `Counter` mapping each hostname (lowercased, without port) to its occurrence count.\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import Counter\nimport re\nfrom urllib.parse import urljoin, urlparse\n\ndef task_func(items: list[str], base_url: str) -> Counter:\n```",
+    "code_prompt": "from collections import Counter\nimport re\nfrom urllib.parse import urljoin, urlparse\n\ndef task_func(items: list[str], base_url: str) -> Counter:",
+    "canonical_solution": "    counts: Counter = Counter()\n    for raw in items:\n        s = raw.strip()\n        if not s:\n            continue\n        full = urljoin(base_url, s) if s.startswith(\"/\") else s\n        p = urlparse(full)\n        if p.scheme.lower() in (\"http\", \"https\") and p.hostname:\n            counts[p.hostname.lower()] += 1\n    return counts",
+    "test": "import unittest\nfrom collections import Counter\n\nclass TestCases(unittest.TestCase):\n    def test_resolves_relative_and_counts_hosts(self):\n        res = task_func([\"/docs\", \"https://Docs.Example.org:8443/a\", \"http://other.io\", \"ftp://bad\"], \"https://docs.example.org\")\n        self.assertEqual(res, Counter({\"docs.example.org\": 2, \"other.io\": 1}))\n\n    def test_empty_list(self):\n        self.assertEqual(task_func([], \"https://x.com\"), Counter())"
+  },
+  {
+    "task_id": "MockApiBinV7/9",
+    "libs": [
+      "urllib",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse query string parameters from `url` using `urllib.parse.parse_qs` (keeping single values as plain strings when length == 1 and sorted lists when length > 1), ignoring keys matching `exclude_regex` if provided.\n\nYou should write self-contained Python code starting with:\n```python\nimport re\nfrom urllib.parse import parse_qs, urlparse\n\ndef task_func(url: str, exclude_regex: str | None = None) -> dict[str, str | list[str]]:\n```",
+    "code_prompt": "import re\nfrom urllib.parse import parse_qs, urlparse\n\ndef task_func(url: str, exclude_regex: str | None = None) -> dict[str, str | list[str]]:",
+    "canonical_solution": "    qs = parse_qs(urlparse(url).query, keep_blank_values=False)\n    rx = re.compile(exclude_regex) if exclude_regex else None\n    out: dict[str, str | list[str]] = {}\n    for k in sorted(qs):\n        if rx and rx.search(k):\n            continue\n        vals = qs[k]\n        out[k] = vals[0] if len(vals) == 1 else sorted(vals)\n    return out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_parses_and_filters_query(self):\n        out = task_func(\"https://x.io/search?q=ml&tag=b&tag=a&utm_source=x\", r\"^utm_\")\n        self.assertEqual(out, {\"q\": \"ml\", \"tag\": [\"a\", \"b\"]})\n\n    def test_no_query(self):\n        self.assertEqual(task_func(\"https://x.io/home\"), {})"
+  },
+  {
+    "task_id": "MockApiBinV7/10",
+    "libs": [
+      "urllib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Append or overwrite `updates` query parameters onto `url` deterministically sorted by key, preserving existing scheme, netloc, and path, and removing any key mapped to `None` in `updates`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom urllib.parse import parse_qsl, urlencode, urlparse, urlunparse\n\ndef task_func(url: str, updates: dict[str, str | None]) -> str:\n```",
+    "code_prompt": "from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse\n\ndef task_func(url: str, updates: dict[str, str | None]) -> str:",
+    "canonical_solution": "    p = urlparse(url)\n    params = dict(parse_qsl(p.query, keep_blank_values=True))\n    for k, v in updates.items():\n        if v is None:\n            params.pop(k, None)\n        else:\n            params[str(k)] = str(v)\n    new_q = urlencode(sorted(params.items()))\n    return urlunparse((p.scheme, p.netloc, p.path, p.params, new_q, p.fragment))",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_updates_and_removes_keys(self):\n        res = task_func(\"https://api.io/v1?page=1&token=old\", {\"token\": None, \"limit\": \"50\"})\n        self.assertEqual(res, \"https://api.io/v1?limit=50&page=1\")\n\n    def test_empty_updates(self):\n        self.assertEqual(task_func(\"https://api.io/v1?a=1\", {}), \"https://api.io/v1?a=1\")"
+  },
+  {
+    "task_id": "MockApiBinV7/11",
+    "libs": [
+      "binascii",
+      "hashlib",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Validate `hex_str` (after stripping whitespace and optional `'0x'` prefix): raise `ValueError` if it has odd length or contains any non-hexadecimal character rather than letting `binascii.Error` propagate. Decode with `binascii.unhexlify` and return `(decoded_bytes_len, hashlib.sha256(decoded_bytes).hexdigest())`.\n\nYou should write self-contained Python code starting with:\n```python\nimport binascii\nimport hashlib\nimport re\n\ndef task_func(hex_str: str) -> tuple[int, str]:\n```",
+    "code_prompt": "import binascii\nimport hashlib\nimport re\n\ndef task_func(hex_str: str) -> tuple[int, str]:",
+    "canonical_solution": "    cleaned = hex_str.strip()\n    if cleaned.lower().startswith(\"0x\"):\n        cleaned = cleaned[2:]\n    if not cleaned or len(cleaned) % 2 != 0 or not re.fullmatch(r\"[0-9a-fA-F]+\", cleaned):\n        raise ValueError(f\"Invalid hex payload: {hex_str!r}\")\n    raw = binascii.unhexlify(cleaned)\n    return len(raw), hashlib.sha256(raw).hexdigest()",
+    "test": "import hashlib\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_valid_hex_and_0x(self):\n        ln, h = task_func(\" 0x68656c6c6f \")\n        self.assertEqual(ln, 5)\n        self.assertEqual(h, hashlib.sha256(b\"hello\").hexdigest())\n\n    def test_non_hex_raises_value_error_not_binascii_error(self):\n        with self.assertRaises(ValueError):\n            task_func(\"xyz1\")\n        with self.assertRaises(ValueError):\n            task_func(\"abc\")"
+  },
+  {
+    "task_id": "MockApiBinV7/12",
+    "libs": [
+      "base64",
+      "binascii"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Decode each candidate hex string in `hex_items` cleanly using `binascii.unhexlify` (skipping malformed or odd-length strings without raising `binascii.Error`), re-encode the valid byte chunks into Base64 ASCII strings, and return `(valid_b64_list, skipped_count)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport base64\nimport binascii\n\ndef task_func(hex_items: list[str]) -> tuple[list[str], int]:\n```",
+    "code_prompt": "import base64\nimport binascii\n\ndef task_func(hex_items: list[str]) -> tuple[list[str], int]:",
+    "canonical_solution": "    valid = []\n    skipped = 0\n    for item in hex_items:\n        s = item.strip()\n        if not s:\n            skipped += 1\n            continue\n        try:\n            raw = binascii.unhexlify(s)\n        except (binascii.Error, ValueError):\n            skipped += 1\n            continue\n        valid.append(base64.b64encode(raw).decode(\"ascii\"))\n    return valid, skipped",
+    "test": "import base64\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_skips_bad_hex_without_crashing(self):\n        vals, bad = task_func([\"6869\", \"not_hex\", \"abc\", \"21\"])\n        self.assertEqual(vals, [base64.b64encode(b\"hi\").decode(), base64.b64encode(b\"!\").decode()])\n        self.assertEqual(bad, 2)\n\n    def test_all_bad(self):\n        self.assertEqual(task_func([\"\", \"zz\"]), ([], 2))"
+  },
+  {
+    "task_id": "MockApiBinV7/13",
+    "libs": [
+      "binascii",
+      "collections"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Convert raw byte string `data` (or hex string when `from_hex=True`) into its byte histogram: validate hex input when `from_hex=True` (raising `ValueError` on invalid hex), count integer byte values `0..255`, and return a sorted list of `(byte_val, count)` tuples.\n\nYou should write self-contained Python code starting with:\n```python\nimport binascii\nfrom collections import Counter\n\ndef task_func(data: bytes | str, from_hex: bool = False) -> list[tuple[int, int]]:\n```",
+    "code_prompt": "import binascii\nfrom collections import Counter\n\ndef task_func(data: bytes | str, from_hex: bool = False) -> list[tuple[int, int]]:",
+    "canonical_solution": "    if from_hex:\n        if not isinstance(data, str):\n            raise ValueError(\"Expected hex str when from_hex=True\")\n        try:\n            raw = binascii.unhexlify(data.strip())\n        except (binascii.Error, ValueError) as exc:\n            raise ValueError(\"Invalid hex string\") from exc\n    else:\n        raw = data.encode(\"utf-8\") if isinstance(data, str) else bytes(data)\n    counts = Counter(raw)\n    return sorted(counts.items())",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_byte_histogram_from_hex_and_bytes(self):\n        self.assertEqual(task_func(\"414142\", from_hex=True), [(65, 2), (66, 1)])\n        self.assertEqual(task_func(b\"aab\"), [(97, 2), (98, 1)])\n\n    def test_invalid_hex_raises_value_error(self):\n        with self.assertRaises(ValueError):\n            task_func(\"GG\", from_hex=True)"
+  },
+  {
+    "task_id": "MockApiBinV7/14",
+    "libs": [
+      "binascii",
+      "hashlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute `binascii.crc32` (masked with `0xFFFFFFFF` as `'08x'` hex string) and `hashlib.md5` hex digest for each string or bytes payload in `chunks` concatenated in order, encoding strings as UTF-8. Return `{'crc32': crc_hex, 'md5': md5_hex}`.\n\nYou should write self-contained Python code starting with:\n```python\nimport binascii\nimport hashlib\n\ndef task_func(chunks: list[bytes | str]) -> dict[str, str]:\n```",
+    "code_prompt": "import binascii\nimport hashlib\n\ndef task_func(chunks: list[bytes | str]) -> dict[str, str]:",
+    "canonical_solution": "    buf = b\"\".join(c.encode(\"utf-8\") if isinstance(c, str) else bytes(c) for c in chunks)\n    crc = binascii.crc32(buf) & 0xFFFFFFFF\n    return {\"crc32\": f\"{crc:08x}\", \"md5\": hashlib.md5(buf).hexdigest()}",
+    "test": "import binascii\nimport hashlib\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_crc32_and_md5(self):\n        out = task_func([\"hello \", b\"world\"])\n        expected_crc = f\"{binascii.crc32(b'hello world') & 0xFFFFFFFF:08x}\"\n        self.assertEqual(out, {\"crc32\": expected_crc, \"md5\": hashlib.md5(b\"hello world\").hexdigest()})\n\n    def test_empty_chunks(self):\n        out = task_func([])\n        self.assertEqual(out[\"crc32\"], \"00000000\")\n        self.assertEqual(out[\"md5\"], hashlib.md5(b\"\").hexdigest())"
+  },
+  {
+    "task_id": "MockApiBinV7/15",
+    "libs": [
+      "base64",
+      "binascii",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Encode binary secret `raw` into lower-case hex with `binascii.hexlify` and URL-safe Base64 without padding `=` characters; verify round-trip decoding of the hex form returns `raw`, and return `(hex_str, urlsafe_b64)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport base64\nimport binascii\n\ndef task_func(raw: bytes) -> tuple[str, str]:\n```",
+    "code_prompt": "import base64\nimport binascii\n\ndef task_func(raw: bytes) -> tuple[str, str]:",
+    "canonical_solution": "    if not isinstance(raw, (bytes, bytearray)):\n        raise TypeError(\"raw must be bytes\")\n    b = bytes(raw)\n    hex_s = binascii.hexlify(b).decode(\"ascii\")\n    b64_s = base64.urlsafe_b64encode(b).decode(\"ascii\").rstrip(\"=\")\n    assert binascii.unhexlify(hex_s) == b\n    return hex_s, b64_s",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_hex_and_unpadded_urlsafe_b64(self):\n        hx, b64 = task_func(b\"ab>\")\n        self.assertEqual(hx, \"61623e\")\n        self.assertNotIn(\"=\", b64)\n        self.assertNotIn(\"+\", b64)\n\n    def test_non_bytes_raises(self):\n        with self.assertRaises(TypeError):\n            task_func(\"hello\")"
+  },
+  {
+    "task_id": "MockApiBinV7/16",
+    "libs": [
+      "datetime",
+      "zoneinfo"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse timestamp strings accepting `%Y-%m-%d %H:%M:%S`, `%Y/%m/%d %H:%M`, and `%Y-%m-%d` formats. Interpret naive timestamps in `src_tz` (using `zoneinfo.ZoneInfo`), convert to UTC, and return chronologically sorted ISO-8601 UTC strings ending in `'Z'` (invalid strings must be skipped and counted). Return `(utc_list, skipped_count)`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime, timezone\nfrom zoneinfo import ZoneInfo\n\ndef task_func(timestamps: list[str], src_tz: str = 'UTC') -> tuple[list[str], int]:\n```",
+    "code_prompt": "from datetime import datetime, timezone\nfrom zoneinfo import ZoneInfo\n\ndef task_func(timestamps: list[str], src_tz: str = 'UTC') -> tuple[list[str], int]:",
+    "canonical_solution": "    tz = ZoneInfo(src_tz)\n    formats = (\"%Y-%m-%d %H:%M:%S\", \"%Y/%m/%d %H:%M\", \"%Y-%m-%d\")\n    parsed = []\n    skipped = 0\n    for s in timestamps:\n        dt = None\n        text = s.strip()\n        for fmt in formats:\n            try:\n                dt = datetime.strptime(text, fmt)\n                break\n            except ValueError:\n                continue\n        if dt is None:\n            skipped += 1\n            continue\n        parsed.append(dt.replace(tzinfo=tz).astimezone(timezone.utc))\n    parsed.sort()\n    return [d.strftime(\"%Y-%m-%dT%H:%M:%SZ\") for d in parsed], skipped",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_parses_mixed_formats_to_utc(self):\n        res, bad = task_func([\"2026-01-01 05:00:00\", \"2026/01/01 04:00\", \"bad\", \"2026-01-02\"], \"America/New_York\")\n        self.assertEqual(bad, 1)\n        self.assertEqual(res, [\"2026-01-01T09:00:00Z\", \"2026-01-01T10:00:00Z\", \"2026-01-02T05:00:00Z\"])\n\n    def test_all_bad(self):\n        self.assertEqual(task_func([\"nope\", \"\"], \"UTC\"), ([], 2))"
+  },
+  {
+    "task_id": "MockApiBinV7/17",
+    "libs": [
+      "datetime"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse event `(name, timestamp_str)` records with format `%Y-%m-%dT%H:%M:%S` and return `(name, gap_seconds)` for each consecutive pair sorted chronologically, where `gap_seconds` is the elapsed seconds between the previous and current event (`0.0` for the first event).\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\n\ndef task_func(events: list[tuple[str, str]]) -> list[tuple[str, float]]:\n```",
+    "code_prompt": "from datetime import datetime\n\ndef task_func(events: list[tuple[str, str]]) -> list[tuple[str, float]]:",
+    "canonical_solution": "    if not events:\n        return []\n    parsed = sorted((datetime.strptime(ts, \"%Y-%m-%dT%H:%M:%S\"), name) for name, ts in events)\n    out = []\n    prev = parsed[0][0]\n    for dt, name in parsed:\n        out.append((name, float((dt - prev).total_seconds())))\n        prev = dt\n    return out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_sorted_gaps(self):\n        res = task_func([(\"b\", \"2026-01-01T00:02:00\"), (\"a\", \"2026-01-01T00:00:00\"), (\"c\", \"2026-01-01T00:05:30\")])\n        self.assertEqual(res, [(\"a\", 0.0), (\"b\", 120.0), (\"c\", 210.0)])\n\n    def test_empty_events(self):\n        self.assertEqual(task_func([]), [])"
+  },
+  {
+    "task_id": "MockApiBinV7/18",
+    "libs": [
+      "datetime",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Scan log lines and extract dates matching `YYYY-MM-DD`, validate each as a real calendar date via `datetime.strptime(..., '%Y-%m-%d')` (skipping impossible dates like `'2026-02-30'`), and return a sorted dictionary mapping `'YYYY-MM'` month keys to unique sorted valid dates within that month.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\nimport re\n\ndef task_func(lines: list[str]) -> dict[str, list[str]]:\n```",
+    "code_prompt": "from datetime import datetime\nimport re\n\ndef task_func(lines: list[str]) -> dict[str, list[str]]:",
+    "canonical_solution": "    grouped: dict[str, set[str]] = {}\n    for ln in lines:\n        for tok in re.findall(r\"\\b\\d{4}-\\d{2}-\\d{2}\\b\", ln):\n            try:\n                dt = datetime.strptime(tok, \"%Y-%m-%d\")\n            except ValueError:\n                continue\n            grouped.setdefault(dt.strftime(\"%Y-%m\"), set()).add(dt.strftime(\"%Y-%m-%d\"))\n    return {k: sorted(grouped[k]) for k in sorted(grouped)}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_skips_invalid_dates_and_groups(self):\n        logs = [\"ok 2026-02-28 and bad 2026-02-30\", \"also 2026-02-15 and 2026-03-01\"]\n        self.assertEqual(task_func(logs), {\"2026-02\": [\"2026-02-15\", \"2026-02-28\"], \"2026-03\": [\"2026-03-01\"]})\n\n    def test_no_valid_dates(self):\n        self.assertEqual(task_func([\"2026-99-99\"]), {})"
+  },
+  {
+    "task_id": "MockApiBinV7/19",
+    "libs": [
+      "datetime",
+      "zoneinfo"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute overlapping business-hour count (hours `09 <= hour < 17`, Monday\u2013Friday) for hourly timestamps between inclusive `start_utc` and exclusive `end_utc` (`'%Y-%m-%d %H:%M'`) evaluated in `local_tz`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\ndef task_func(start_utc: str, end_utc: str, local_tz: str = 'UTC') -> int:\n```",
+    "code_prompt": "from datetime import datetime, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\ndef task_func(start_utc: str, end_utc: str, local_tz: str = 'UTC') -> int:",
+    "canonical_solution": "    s = datetime.strptime(start_utc, \"%Y-%m-%d %H:%M\").replace(tzinfo=timezone.utc)\n    e = datetime.strptime(end_utc, \"%Y-%m-%d %H:%M\").replace(tzinfo=timezone.utc)\n    if e < s:\n        raise ValueError(\"end_utc must not precede start_utc\")\n    tz = ZoneInfo(local_tz)\n    cur = s\n    count = 0\n    while cur < e:\n        loc = cur.astimezone(tz)\n        if loc.weekday() < 5 and 9 <= loc.hour < 17:\n            count += 1\n        cur += timedelta(hours=1)\n    return count",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_weekday_business_hours(self):\n        # 2026-01-05 is Monday\n        self.assertEqual(task_func(\"2026-01-05 08:00\", \"2026-01-05 18:00\", \"UTC\"), 8)\n        # 2026-01-03 is Saturday\n        self.assertEqual(task_func(\"2026-01-03 08:00\", \"2026-01-03 18:00\", \"UTC\"), 0)\n\n    def test_reversed_range_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"2026-01-05 12:00\", \"2026-01-05 10:00\", \"UTC\")"
+  },
+  {
+    "task_id": "MockApiBinV7/20",
+    "libs": [
+      "datetime",
+      "json"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Parse a JSON array string `raw_json` of objects with `'ts'` (`'%Y-%m-%d'`) and `'score'`, aggregate mean `'score'` per ISO calendar year-week `'YYYY-Www'`, and return a sorted dict rounded to 2 decimals.\n\nYou should write self-contained Python code starting with:\n```python\nfrom datetime import datetime\nimport json\n\ndef task_func(raw_json: str) -> dict[str, float]:\n```",
+    "code_prompt": "from datetime import datetime\nimport json\n\ndef task_func(raw_json: str) -> dict[str, float]:",
+    "canonical_solution": "    items = json.loads(raw_json)\n    if not isinstance(items, list):\n        raise ValueError(\"Expected JSON list\")\n    buckets: dict[str, list[float]] = {}\n    for row in items:\n        dt = datetime.strptime(row[\"ts\"], \"%Y-%m-%d\")\n        iso = dt.isocalendar()\n        wk = f\"{iso.year}-W{iso.week:02d}\"\n        buckets.setdefault(wk, []).append(float(row[\"score\"]))\n    return {k: round(sum(buckets[k]) / len(buckets[k]), 2) for k in sorted(buckets)}",
+    "test": "import json\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_iso_week_means(self):\n        payload = json.dumps([\n            {\"ts\": \"2026-01-05\", \"score\": 10},\n            {\"ts\": \"2026-01-06\", \"score\": 20},\n            {\"ts\": \"2026-01-12\", \"score\": 5},\n        ])\n        self.assertEqual(task_func(payload), {\"2026-W02\": 15.0, \"2026-W03\": 5.0})\n\n    def test_non_list_json_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(\"{}\")"
+  },
+  {
+    "task_id": "PdSkRandV7/1",
+    "libs": [
+      "numpy",
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter `df` to positive finite `'amount'` values, standardize `'amount'` with `StandardScaler` ensuring a strict 2D `(n, 1)` feature matrix (never 1D or 3D), and handle an empty filtered result cleanly by returning an empty DataFrame with columns `['id', 'amount', 'scaled']` instead of crashing `fit_transform`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:",
+    "canonical_solution": "    cols = [\"id\", \"amount\", \"scaled\"]\n    if df.empty:\n        return pd.DataFrame(columns=cols)\n    work = df.copy()\n    work[\"amount\"] = pd.to_numeric(work[\"amount\"], errors=\"coerce\")\n    work = work.loc[np.isfinite(work[\"amount\"]) & (work[\"amount\"] > 0)].copy()\n    if work.empty:\n        return pd.DataFrame(columns=cols)\n    x2d = work[[\"amount\"]].to_numpy(dtype=float).reshape(-1, 1)\n    work[\"scaled\"] = StandardScaler().fit_transform(x2d).ravel()\n    return work[cols].sort_values(\"id\").reset_index(drop=True)",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_scales_valid_2d_and_sorts(self):\n        df = pd.DataFrame({\"id\": [2, 1, 3], \"amount\": [30.0, 10.0, -5.0]})\n        out = task_func(df)\n        self.assertEqual(out[\"id\"].tolist(), [1, 2])\n        np.testing.assert_allclose(out[\"scaled\"].to_numpy(), [-1.0, 1.0])\n\n    def test_empty_after_filter_does_not_crash(self):\n        df = pd.DataFrame({\"id\": [1], \"amount\": [-10.0]})\n        out = task_func(df)\n        self.assertTrue(out.empty)\n        self.assertEqual(list(out.columns), [\"id\", \"amount\", \"scaled\"])"
+  },
+  {
+    "task_id": "PdSkRandV7/2",
+    "libs": [
+      "numpy",
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Fit `LinearRegression` on `sales_data` indexed sequentially `0..n-1` as the 2D feature matrix (never pass raw Timestamp strings/datetimes directly to `LinearRegression` or slice integers), then forecast the next `periods` values `[n, ..., n + periods - 1]` as a 1D float NumPy array. When `sales_data` is `None`, generate `periods` positive values using `np.random.randint(100, 300, size=periods)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(periods: int = 5, sales_data: list[float] | None = None) -> np.ndarray:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\nfrom sklearn.linear_model import LinearRegression\n\ndef task_func(periods: int = 5, sales_data: list[float] | None = None) -> np.ndarray:",
+    "canonical_solution": "    if periods <= 0:\n        raise ValueError(\"periods must be positive\")\n    y = np.random.randint(100, 300, size=periods).astype(float) if sales_data is None else np.asarray(sales_data, dtype=float)\n    if y.size < 2:\n        raise ValueError(\"Need at least 2 observations\")\n    x_train = np.arange(y.size, dtype=float).reshape(-1, 1)\n    model = LinearRegression().fit(x_train, y)\n    x_fut = np.arange(y.size, y.size + periods, dtype=float).reshape(-1, 1)\n    return model.predict(x_fut).astype(float)",
+    "test": "import numpy as np\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_linear_forecast_values(self):\n        out = task_func(periods=3, sales_data=[10, 20, 30])\n        self.assertEqual(out.shape, (3,))\n        np.testing.assert_allclose(out, [40.0, 50.0, 60.0])\n\n    def test_default_none_sales(self):\n        np.random.seed(42)\n        out = task_func(periods=4, sales_data=None)\n        self.assertEqual(out.shape, (4,))\n        self.assertTrue(np.isfinite(out).all())"
+  },
+  {
+    "task_id": "PdSkRandV7/3",
+    "libs": [
+      "numpy",
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Apply `PCA(n_components=n_comp)` after standardizing numeric columns of `df` with `StandardScaler`. Clamp `effective_k = min(n_comp, n_samples, n_features)` cleanly (raising `ValueError` if no rows or no numeric features remain), and return `(explained_ratio_list, transformed_2d_array)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\nfrom sklearn.decomposition import PCA\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(df: pd.DataFrame, n_comp: int = 2) -> tuple[list[float], np.ndarray]:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\nfrom sklearn.decomposition import PCA\nfrom sklearn.preprocessing import StandardScaler\n\ndef task_func(df: pd.DataFrame, n_comp: int = 2) -> tuple[list[float], np.ndarray]:",
+    "canonical_solution": "    num = df.select_dtypes(include=\"number\").dropna()\n    if num.empty or n_comp <= 0:\n        raise ValueError(\"Need non-empty numeric rows and n_comp > 0\")\n    k = min(n_comp, num.shape[0], num.shape[1])\n    scaled = StandardScaler().fit_transform(num.to_numpy(dtype=float))\n    pca = PCA(n_components=k)\n    proj = pca.fit_transform(scaled)\n    return [float(r) for r in pca.explained_variance_ratio_], proj",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_clamps_components_and_returns_proj(self):\n        df = pd.DataFrame({\"a\": [1.0, 2.0, 3.0], \"b\": [2.0, 4.0, 6.0], \"txt\": [\"x\", \"y\", \"z\"]})\n        ratios, proj = task_func(df, n_comp=5)\n        self.assertEqual(len(ratios), 2)\n        self.assertEqual(proj.shape, (3, 2))\n        self.assertAlmostEqual(ratios[0], 1.0, places=5)\n\n    def test_empty_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(pd.DataFrame({\"txt\": [\"a\"]}), 2)"
+  },
+  {
+    "task_id": "PdSkRandV7/4",
+    "libs": [
+      "numpy",
+      "pandas",
+      "sklearn"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Aggregate DataFrame `orders` by `'customer'` summing `'spend'`, cluster customers into 2 `KMeans` groups (`n_clusters=2, random_state=0, n_init=10`), label the lower-centroid cluster `'Standard'` and higher-centroid cluster `'VIP'` independently of raw numeric label IDs, and return sorted by `'customer'`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\nfrom sklearn.cluster import KMeans\n\ndef task_func(orders: pd.DataFrame) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\nfrom sklearn.cluster import KMeans\n\ndef task_func(orders: pd.DataFrame) -> pd.DataFrame:",
+    "canonical_solution": "    agg = orders.groupby(\"customer\", as_index=False, sort=True).agg(spend=(\"spend\", \"sum\"))\n    if len(agg) < 2:\n        raise ValueError(\"Need at least 2 distinct customers\")\n    km = KMeans(n_clusters=2, random_state=0, n_init=10)\n    labels = km.fit_predict(agg[[\"spend\"]].to_numpy(dtype=float))\n    vip_id = int(np.argmax(km.cluster_centers_.ravel()))\n    agg[\"tier\"] = np.where(labels == vip_id, \"VIP\", \"Standard\")\n    return agg[[\"customer\", \"spend\", \"tier\"]].sort_values(\"customer\").reset_index(drop=True)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_cluster_naming_independent_of_label_id(self):\n        df = pd.DataFrame([\n            {\"customer\": \"C2\", \"spend\": 500},\n            {\"customer\": \"C1\", \"spend\": 10},\n            {\"customer\": \"C1\", \"spend\": 15},\n            {\"customer\": \"C3\", \"spend\": 600},\n        ])\n        out = task_func(df)\n        self.assertEqual(out[\"customer\"].tolist(), [\"C1\", \"C2\", \"C3\"])\n        self.assertEqual(out[\"tier\"].tolist(), [\"Standard\", \"VIP\", \"VIP\"])\n\n    def test_single_customer_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(pd.DataFrame([{\"customer\": \"Only\", \"spend\": 10}]))"
+  },
+  {
+    "task_id": "PdSkRandV7/5",
+    "libs": [
+      "pandas",
+      "matplotlib"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Group `df` by `'dept'` calculating total `'cost'` sorted descending, plot a bar chart on `ax` with x `'Department'` and y `'Cost'`, and return `(grouped_df, ax)` cleanly even when empty after filtering non-positive costs.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame):",
+    "canonical_solution": "    work = df.copy()\n    work[\"cost\"] = pd.to_numeric(work[\"cost\"], errors=\"coerce\")\n    work = work.loc[work[\"cost\"] > 0]\n    if work.empty:\n        grouped = pd.DataFrame(columns=[\"dept\", \"cost\"])\n    else:\n        grouped = work.groupby(\"dept\", as_index=False)[\"cost\"].sum().sort_values(\"cost\", ascending=False).reset_index(drop=True)\n    _, ax = plt.subplots()\n    if not grouped.empty:\n        ax.bar(grouped[\"dept\"], grouped[\"cost\"])\n    ax.set_xlabel(\"Department\")\n    ax.set_ylabel(\"Cost\")\n    return grouped, ax",
+    "test": "import matplotlib.pyplot as plt\nimport pandas as pd\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_grouped_bar_and_empty_guard(self):\n        df = pd.DataFrame({\"dept\": [\"Eng\", \"Sales\", \"Eng\"], \"cost\": [100, 300, 50]})\n        gdf, ax = task_func(df)\n        self.assertEqual(gdf[\"dept\"].tolist(), [\"Sales\", \"Eng\"])\n        self.assertEqual(gdf[\"cost\"].tolist(), [300.0, 150.0])\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(len(ax.patches), 2)\n        plt.close(ax.figure)\n\n    def test_empty_filtered_safe(self):\n        gdf, ax = task_func(pd.DataFrame({\"dept\": [\"Eng\"], \"cost\": [-5]}))\n        self.assertTrue(gdf.empty)\n        self.assertEqual(len(ax.patches), 0)\n        plt.close(ax.figure)"
+  },
+  {
+    "task_id": "PdSkRandV7/6",
+    "libs": [
+      "pandas",
+      "matplotlib",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Clean numeric `'x'` and `'y'` columns in `df` (coerce bad strings/None to NaN and drop incomplete rows), plot a scatter chart on `ax` colored blue, set title `'Scatter'`, and return `(cleaned_df, ax)` with index reset.\n\nYou should write self-contained Python code starting with:\n```python\nimport matplotlib.pyplot as plt\nimport numpy as np\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame):\n```",
+    "code_prompt": "import matplotlib.pyplot as plt\nimport numpy as np\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame):",
+    "canonical_solution": "    work = df[[\"x\", \"y\"]].copy()\n    work[\"x\"] = pd.to_numeric(work[\"x\"], errors=\"coerce\")\n    work[\"y\"] = pd.to_numeric(work[\"y\"], errors=\"coerce\")\n    work = work.loc[np.isfinite(work[\"x\"]) & np.isfinite(work[\"y\"])].reset_index(drop=True)\n    _, ax = plt.subplots()\n    if not work.empty:\n        ax.scatter(work[\"x\"], work[\"y\"], c=\"blue\")\n    ax.set_title(\"Scatter\")\n    return work, ax",
+    "test": "import matplotlib.pyplot as plt\nimport pandas as pd\nimport unittest\nfrom matplotlib.axes import Axes\n\nclass TestCases(unittest.TestCase):\n    def test_cleans_and_plots(self):\n        df = pd.DataFrame({\"x\": [1, \"bad\", 3], \"y\": [2, 4, None]})\n        out, ax = task_func(df)\n        self.assertEqual(len(out), 1)\n        self.assertIsInstance(ax, Axes)\n        self.assertEqual(ax.get_title(), \"Scatter\")\n        plt.close(ax.figure)\n\n    def test_all_bad_rows_safe(self):\n        out, ax = task_func(pd.DataFrame({\"x\": [\"bad\"], \"y\": [None]}))\n        self.assertTrue(out.empty)\n        plt.close(ax.figure)"
+  },
+  {
+    "task_id": "PdSkRandV7/7",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Accept either a `pandas.DataFrame` or a `dict` of lists (`pd.DataFrame(data)`), coerce `'price'` and `'discount'` to numeric (defaulting missing/invalid `'discount'` to `0.0` instead of subtracting `NoneType` from `float`), exclude rows with invalid or non-positive `'price'`, compute `'net = price - discount'`, and return sorted by `'item'`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\n\ndef task_func(data: pd.DataFrame | dict) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\n\ndef task_func(data: pd.DataFrame | dict) -> pd.DataFrame:",
+    "canonical_solution": "    work = pd.DataFrame(data).copy()\n    work[\"price\"] = pd.to_numeric(work[\"price\"], errors=\"coerce\")\n    work[\"discount\"] = pd.to_numeric(work[\"discount\"], errors=\"coerce\").fillna(0.0)\n    work = work.loc[np.isfinite(work[\"price\"]) & (work[\"price\"] > 0)].copy()\n    work[\"net\"] = work[\"price\"] - work[\"discount\"]\n    return work[[\"item\", \"price\", \"discount\", \"net\"]].sort_values(\"item\").reset_index(drop=True)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_handles_dict_and_none_discount(self):\n        data = {\"item\": [\"B\", \"A\", \"C\"], \"price\": [20.0, 10.0, \"bad\"], \"discount\": [None, 2.5, 1.0]}\n        out = task_func(data)\n        self.assertEqual(out[\"item\"].tolist(), [\"A\", \"B\"])\n        self.assertEqual(out[\"net\"].tolist(), [7.5, 20.0])\n\n    def test_accepts_dataframe(self):\n        df = pd.DataFrame([{\"item\": \"X\", \"price\": 50, \"discount\": 5}])\n        self.assertEqual(task_func(df)[\"net\"].tolist(), [45.0])"
+  },
+  {
+    "task_id": "PdSkRandV7/8",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Construct a DataFrame safely from unequal-length row records in a dict `table_map` (`{col_name: values}`) by padding shorter lists with `np.nan` up to the maximum length (avoiding shape mismatch errors when building the DataFrame) and returning columns in sorted alphabetical order.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\n\ndef task_func(table_map: dict[str, list]) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\n\ndef task_func(table_map: dict[str, list]) -> pd.DataFrame:",
+    "canonical_solution": "    if not table_map:\n        return pd.DataFrame()\n    max_len = max((len(v) for v in table_map.values()), default=0)\n    cols = sorted(table_map.keys())\n    aligned = {c: list(table_map[c]) + [np.nan] * (max_len - len(table_map[c])) for c in cols}\n    return pd.DataFrame(aligned, columns=cols)",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_unequal_lengths_padded_and_sorted(self):\n        df = task_func({\"z\": [1], \"a\": [10, 20, 30]})\n        self.assertEqual(list(df.columns), [\"a\", \"z\"])\n        self.assertEqual(df.shape, (3, 2))\n        self.assertTrue(np.isnan(df.loc[2, \"z\"]))\n\n    def test_empty_dict(self):\n        self.assertTrue(task_func({}).empty)"
+  },
+  {
+    "task_id": "PdSkRandV7/9",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Accept a list of dicts `records` (skipping any non-dict elements or rows missing `'key'`), sum numeric `'weight'` per `'key'`, compute each key's normalized share `weight / total_weight`, and return columns `['key', 'weight', 'share']` sorted alphabetically by `'key'`.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\n\ndef task_func(records: list[dict]) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(records: list[dict]) -> pd.DataFrame:",
+    "canonical_solution": "    cols = [\"key\", \"weight\", \"share\"]\n    valid = [r for r in records if isinstance(r, dict) and \"key\" in r]\n    if not valid:\n        return pd.DataFrame(columns=cols)\n    df = pd.DataFrame(valid)\n    df[\"weight\"] = pd.to_numeric(df[\"weight\"], errors=\"coerce\").fillna(0.0)\n    agg = df.groupby(\"key\", as_index=False, sort=True)[\"weight\"].sum()\n    tot = float(agg[\"weight\"].sum())\n    agg[\"share\"] = (agg[\"weight\"] / tot) if tot > 0 else 0.0\n    return agg[cols].sort_values(\"key\").reset_index(drop=True)",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_skips_bad_records_and_normalizes(self):\n        recs = [{\"key\": \"b\", \"weight\": 3}, \"bad\", {\"key\": \"a\", \"weight\": 1}, {\"key\": \"a\", \"weight\": None}]\n        out = task_func(recs)\n        self.assertEqual(out[\"key\"].tolist(), [\"a\", \"b\"])\n        self.assertEqual(out[\"share\"].tolist(), [0.25, 0.75])\n\n    def test_empty_records(self):\n        out = task_func([])\n        self.assertEqual(list(out.columns), [\"key\", \"weight\", \"share\"])\n        self.assertTrue(out.empty)"
+  },
+  {
+    "task_id": "PdSkRandV7/10",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Reorder a numeric 2D array or DataFrame `data` with column labels `col_names` by sorting columns alphabetically by column name (maintaining exact row correspondence!) and resetting row index to `0..n-1`. Raise `ValueError` if column count does not match `len(col_names)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\n\ndef task_func(data, col_names: list[str]) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\n\ndef task_func(data, col_names: list[str]) -> pd.DataFrame:",
+    "canonical_solution": "    arr = np.asarray(data, dtype=float)\n    if arr.ndim != 2 or arr.shape[1] != len(col_names):\n        raise ValueError(\"Shape does not match col_names\")\n    df = pd.DataFrame(arr, columns=col_names)\n    return df[sorted(col_names)].reset_index(drop=True)",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_sorts_columns_preserving_values(self):\n        df = task_func([[10, 20], [30, 40]], [\"b\", \"a\"])\n        self.assertEqual(list(df.columns), [\"a\", \"b\"])\n        self.assertEqual(df[\"a\"].tolist(), [20.0, 40.0])\n\n    def test_col_mismatch_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([[1, 2]], [\"only_one\"])"
+  },
+  {
+    "task_id": "PdSkRandV7/11",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Compute row-wise mean and standard deviation (`ddof=0`) across specified `feature_cols` of `df`, coercing non-numeric cells to `NaN` cleanly and filling all-NaN rows with `0.0`. Return a copy of `df` with `'row_mean'` and `'row_std'` columns added.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame, feature_cols: list[str]) -> pd.DataFrame:\n```",
+    "code_prompt": "import numpy as np\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame, feature_cols: list[str]) -> pd.DataFrame:",
+    "canonical_solution": "    out = df.copy()\n    missing = set(feature_cols) - set(out.columns)\n    if missing:\n        raise ValueError(f\"Missing columns: {sorted(missing)}\")\n    num = out[feature_cols].apply(pd.to_numeric, errors=\"coerce\")\n    vals = num.to_numpy(dtype=float)\n    means = np.where(np.isnan(vals).all(axis=1), 0.0, np.nanmean(vals, axis=1))\n    stds = np.where(np.isnan(vals).all(axis=1), 0.0, np.nanstd(vals, axis=1))\n    out[\"row_mean\"] = means\n    out[\"row_std\"] = stds\n    return out",
+    "test": "import numpy as np\nimport pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_row_stats_handle_mixed_and_all_nan(self):\n        df = pd.DataFrame({\"x\": [1, \"bad\"], \"y\": [3, None], \"id\": [0, 1]})\n        out = task_func(df, [\"x\", \"y\"])\n        np.testing.assert_allclose(out[\"row_mean\"].tolist(), [2.0, 0.0])\n        np.testing.assert_allclose(out[\"row_std\"].tolist(), [1.0, 0.0])\n\n    def test_missing_col_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(pd.DataFrame({\"x\": [1]}), [\"x\", \"z\"])"
+  },
+  {
+    "task_id": "PdSkRandV7/12",
+    "libs": [
+      "pandas",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Pivot `df` (`index='date', columns='metric', values='val'`) using mean aggregation, reindex with sorted date and metric labels, forward-fill missing entries with `0.0` (rather than chaining ambiguous in-place/NaN fill), and return the cleaned pivoted DataFrame.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\n\ndef task_func(df: pd.DataFrame) -> pd.DataFrame:",
+    "canonical_solution": "    if df.empty:\n        return pd.DataFrame()\n    work = df.copy()\n    work[\"val\"] = pd.to_numeric(work[\"val\"], errors=\"coerce\")\n    piv = work.pivot_table(index=\"date\", columns=\"metric\", values=\"val\", aggfunc=\"mean\", fill_value=0.0)\n    piv = piv.reindex(sorted(piv.index), axis=0).reindex(sorted(piv.columns), axis=1).fillna(0.0)\n    piv.columns.name = None\n    return piv",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_pivot_averages_and_fills(self):\n        df = pd.DataFrame([\n            {\"date\": \"2026-01-02\", \"metric\": \"cpu\", \"val\": 40},\n            {\"date\": \"2026-01-01\", \"metric\": \"mem\", \"val\": 10},\n            {\"date\": \"2026-01-01\", \"metric\": \"mem\", \"val\": 20},\n        ])\n        out = task_func(df)\n        self.assertEqual(list(out.columns), [\"cpu\", \"mem\"])\n        self.assertEqual(list(out.index), [\"2026-01-01\", \"2026-01-02\"])\n        self.assertEqual(out.loc[\"2026-01-01\", \"mem\"], 15.0)\n        self.assertEqual(out.loc[\"2026-01-01\", \"cpu\"], 0.0)\n\n    def test_empty_returns_empty(self):\n        self.assertTrue(task_func(pd.DataFrame(columns=[\"date\", \"metric\", \"val\"])).empty)"
+  },
+  {
+    "task_id": "PdSkRandV7/13",
+    "libs": [
+      "pandas",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Seed Python's `random` with `seed`, shuffle or sample up to `k` rows cleanly from `population` without raising `ValueError` when `k > len(population)` (`random.sample(pop, min(k, len(pop)))`), and return a `pandas.DataFrame` with columns `['rank', 'item']` (`rank` starting at `1`).\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport random\n\ndef task_func(population: list[str], k: int, seed: int = 0) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport random\n\ndef task_func(population: list[str], k: int, seed: int = 0) -> pd.DataFrame:",
+    "canonical_solution": "    if k < 0:\n        raise ValueError(\"k must be non-negative\")\n    random.seed(seed)\n    n = min(k, len(population))\n    chosen = random.sample(list(population), n)\n    return pd.DataFrame({\"rank\": list(range(1, n + 1)), \"item\": chosen}, columns=[\"rank\", \"item\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_caps_k_to_population_len(self):\n        df = task_func([\"a\", \"b\", \"c\"], k=10, seed=42)\n        self.assertEqual(len(df), 3)\n        self.assertEqual(df[\"rank\"].tolist(), [1, 2, 3])\n        self.assertEqual(sorted(df[\"item\"].tolist()), [\"a\", \"b\", \"c\"])\n\n    def test_negative_k_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([\"a\"], -1)"
+  },
+  {
+    "task_id": "PdSkRandV7/14",
+    "libs": [
+      "pandas",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a mapping `dept_map` of `{dept_code: list_of_staff}` and requested `dept_code`, raise `ValueError` explicitly if `dept_code` is not found in `dept_map` or its staff list is empty. Otherwise sample `min(sample_n, len(staff))` names using `random.seed(seed)` and return sorted names in a DataFrame with columns `['dept', 'staff']`.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport random\n\ndef task_func(dept_map: dict[str, list[str]], dept_code: str, sample_n: int = 2, seed: int = 0) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport random\n\ndef task_func(dept_map: dict[str, list[str]], dept_code: str, sample_n: int = 2, seed: int = 0) -> pd.DataFrame:",
+    "canonical_solution": "    if dept_code not in dept_map:\n        raise ValueError(f\"Department code not found: {dept_code}\")\n    staff = list(dept_map[dept_code])\n    if not staff:\n        raise ValueError(f\"Empty staff for department: {dept_code}\")\n    random.seed(seed)\n    picked = sorted(random.sample(staff, min(max(0, sample_n), len(staff))))\n    return pd.DataFrame({\"dept\": [dept_code] * len(picked), \"staff\": picked}, columns=[\"dept\", \"staff\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_samples_and_sorts(self):\n        df = task_func({\"ENG\": [\"Zoe\", \"Ada\", \"Max\"]}, \"ENG\", sample_n=2, seed=1)\n        self.assertEqual(list(df.columns), [\"dept\", \"staff\"])\n        self.assertEqual(len(df), 2)\n        self.assertEqual(df[\"staff\"].tolist(), sorted(df[\"staff\"].tolist()))\n\n    def test_missing_dept_raises_value_error(self):\n        with self.assertRaises(ValueError):\n            task_func({\"ENG\": [\"Ada\"]}, \"HR\")"
+  },
+  {
+    "task_id": "PdSkRandV7/15",
+    "libs": [
+      "pandas",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given integer `total_rows` > 0 and candidate tag strings `tags`, convert each input element of `tags` using `str(...)`, raise `ValueError` if `tags` is empty or `total_rows <= 0`, and use `random.seed(seed)` with `random.choices` to produce a DataFrame with columns `['idx', 'tag', 'tag_len']` (where `tag_len` is `len(tag)` even if `tags` originally contained ints).\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport random\n\ndef task_func(total_rows: int, tags: list, seed: int = 7) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport random\n\ndef task_func(total_rows: int, tags: list, seed: int = 7) -> pd.DataFrame:",
+    "canonical_solution": "    if total_rows <= 0 or not tags:\n        raise ValueError(\"total_rows must be > 0 and tags non-empty\")\n    clean_tags = [str(t) for t in tags]\n    random.seed(seed)\n    picked = random.choices(clean_tags, k=total_rows)\n    return pd.DataFrame({\n        \"idx\": list(range(total_rows)),\n        \"tag\": picked,\n        \"tag_len\": [len(t) for t in picked],\n    }, columns=[\"idx\", \"tag\", \"tag_len\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_handles_int_tags_without_len_typeerror(self):\n        df = task_func(4, [100, \"ok\", 7], seed=3)\n        self.assertEqual(len(df), 4)\n        self.assertEqual(df[\"tag_len\"].tolist(), [len(s) for s in df[\"tag\"]])\n\n    def test_empty_tags_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(3, [])"
+  },
+  {
+    "task_id": "PdSkRandV7/16",
+    "libs": [
+      "random",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Generate `n` random tokens using `random.seed(seed)` from non-empty `alphabet` string (raise `ValueError` if `alphabet` is empty or `token_len <= 0`), and return `(tokens_list, unique_count)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport random\n\ndef task_func(n: int, token_len: int, alphabet: str = 'ABCD', seed: int = 0) -> tuple[list[str], int]:\n```",
+    "code_prompt": "import random\n\ndef task_func(n: int, token_len: int, alphabet: str = 'ABCD', seed: int = 0) -> tuple[list[str], int]:",
+    "canonical_solution": "    if n < 0 or token_len <= 0 or not alphabet:\n        raise ValueError(\"Invalid generation parameters\")\n    random.seed(seed)\n    tokens = [\"\".join(random.choices(alphabet, k=token_len)) for _ in range(n)]\n    return tokens, len(set(tokens))",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_generates_exact_length_tokens(self):\n        toks, uniq = task_func(5, 3, \"XY\", seed=9)\n        self.assertEqual(len(toks), 5)\n        self.assertTrue(all(len(t) == 3 and set(t) <= {\"X\", \"Y\"} for t in toks))\n        self.assertGreaterEqual(uniq, 1)\n\n    def test_empty_alphabet_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(2, 3, \"\")"
+  },
+  {
+    "task_id": "PdSkRandV7/17",
+    "libs": [
+      "pandas",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Simulate daily stock steps with `random.seed(seed)` choosing uniformly from `moves` over `days` days starting at `start_price` (clamping price never below `0.0`), and return a DataFrame with columns `['day', 'move', 'price']` for days `1..days`.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport random\n\ndef task_func(days: int, start_price: float = 100.0, moves: list[float] | None = None, seed: int = 0) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport random\n\ndef task_func(days: int, start_price: float = 100.0, moves: list[float] | None = None, seed: int = 0) -> pd.DataFrame:",
+    "canonical_solution": "    if days <= 0:\n        raise ValueError(\"days must be positive\")\n    pool = list(moves) if moves else [-1.0, 0.0, 1.0]\n    random.seed(seed)\n    price = float(start_price)\n    rows = []\n    for day in range(1, days + 1):\n        mv = float(random.choice(pool))\n        price = max(0.0, price + mv)\n        rows.append({\"day\": day, \"move\": mv, \"price\": price})\n    return pd.DataFrame(rows, columns=[\"day\", \"move\", \"price\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_clamps_at_zero_and_deterministic(self):\n        df = task_func(3, start_price=1.0, moves=[-5.0], seed=0)\n        self.assertEqual(df[\"day\"].tolist(), [1, 2, 3])\n        self.assertEqual(df[\"price\"].tolist(), [0.0, 0.0, 0.0])\n\n    def test_zero_days_raises(self):\n        with self.assertRaises(ValueError):\n            task_func(0)"
+  },
+  {
+    "task_id": "PdSkRandV7/18",
+    "libs": [
+      "pandas",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Assign each record in `items` randomly to train or test split with `random.seed(seed)` using probability `train_prob` (`random.random() < train_prob` -> `'train'` else `'test'`), keeping original order and returning a DataFrame with `['item', 'split']`.\n\nYou should write self-contained Python code starting with:\n```python\nimport pandas as pd\nimport random\n\ndef task_func(items: list[str], train_prob: float = 0.8, seed: int = 42) -> pd.DataFrame:\n```",
+    "code_prompt": "import pandas as pd\nimport random\n\ndef task_func(items: list[str], train_prob: float = 0.8, seed: int = 42) -> pd.DataFrame:",
+    "canonical_solution": "    if not 0.0 <= train_prob <= 1.0:\n        raise ValueError(\"train_prob must be between 0 and 1\")\n    random.seed(seed)\n    rows = [{\"item\": it, \"split\": \"train\" if random.random() < train_prob else \"test\"} for it in items]\n    return pd.DataFrame(rows, columns=[\"item\", \"split\"])",
+    "test": "import pandas as pd\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_split_boundaries(self):\n        self.assertEqual(task_func([\"a\", \"b\"], 1.0)[\"split\"].tolist(), [\"train\", \"train\"])\n        self.assertEqual(task_func([\"a\", \"b\"], 0.0)[\"split\"].tolist(), [\"test\", \"test\"])\n\n    def test_bad_prob_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([\"a\"], 1.5)"
+  },
+  {
+    "task_id": "PdSkRandV7/19",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter `values` to finite floats, guard against empty input (`ValueError`), and compute z-scores using `scipy.stats.zscore` cleanly even when all finite values are identical (standard deviation == 0 -> return all zeros instead of NaNs). Return a 1D float NumPy array.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(values: list[float]) -> np.ndarray:\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import zscore\n\ndef task_func(values: list[float]) -> np.ndarray:",
+    "canonical_solution": "    arr = np.asarray(values, dtype=float)\n    arr = arr[np.isfinite(arr)]\n    if arr.size == 0:\n        raise ValueError(\"No finite values\")\n    if np.all(arr == arr[0]):\n        return np.zeros_like(arr, dtype=float)\n    return np.asarray(zscore(arr), dtype=float)",
+    "test": "import numpy as np\nimport unittest\n\nclass TestCases(unittest.TestCase):\n    def test_constant_array_returns_zeros(self):\n        out = task_func([5.0, float(\"nan\"), 5.0, 5.0])\n        np.testing.assert_allclose(out, [0.0, 0.0, 0.0])\n\n    def test_non_constant_zscores(self):\n        out = task_func([1.0, 2.0, 3.0])\n        np.testing.assert_allclose(out, [-1.22474487, 0.0, 1.22474487], atol=1e-6)"
+  },
+  {
+    "task_id": "PdSkRandV7/20",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given paired numeric lists `x` and `y` of equal length, keep only pairs where both values are finite. If fewer than 2 valid pairs remain or either vector is constant (zero variance), raise `ValueError`. Otherwise compute Pearson correlation via `scipy.stats.pearsonr` and return `(float_r, float_p)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x: list[float], y: list[float]) -> tuple[float, float]:\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import pearsonr\n\ndef task_func(x: list[float], y: list[float]) -> tuple[float, float]:",
+    "canonical_solution": "    xa = np.asarray(x, dtype=float)\n    ya = np.asarray(y, dtype=float)\n    if xa.size != ya.size:\n        raise ValueError(\"x and y must have equal length\")\n    mask = np.isfinite(xa) & np.isfinite(ya)\n    xv, yv = xa[mask], ya[mask]\n    if xv.size < 2 or np.ptp(xv) == 0 or np.ptp(yv) == 0:\n        raise ValueError(\"Insufficient variance or observations\")\n    res = pearsonr(xv, yv)\n    return float(res[0]), float(res[1])",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_filters_non_finite_pairs(self):\n        r, p = task_func([1, 2, float(\"nan\"), 3], [2, 4, 99, 6])\n        self.assertAlmostEqual(r, 1.0, places=6)\n        self.assertAlmostEqual(p, 0.0, places=6)\n\n    def test_constant_input_raises_value_error(self):\n        with self.assertRaises(ValueError):\n            task_func([1, 1, 1], [1, 2, 3])"
+  },
+  {
+    "task_id": "PdSkRandV7/21",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Filter both `group_a` and `group_b` to finite floats, require at least 2 observations per group, and run Welch's two-sample t-test (`scipy.stats.ttest_ind(..., equal_var=False)`). If both groups have zero variance and equal means, return `(0.0, 1.0)` without returning `NaN`. Return `(float_stat, float_p)`.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a: list[float], group_b: list[float]) -> tuple[float, float]:\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import ttest_ind\n\ndef task_func(group_a: list[float], group_b: list[float]) -> tuple[float, float]:",
+    "canonical_solution": "    a = np.asarray(group_a, dtype=float)\n    b = np.asarray(group_b, dtype=float)\n    a = a[np.isfinite(a)]\n    b = b[np.isfinite(b)]\n    if a.size < 2 or b.size < 2:\n        raise ValueError(\"Each group needs >= 2 finite values\")\n    if np.ptp(a) == 0 and np.ptp(b) == 0 and a[0] == b[0]:\n        return 0.0, 1.0\n    stat, pval = ttest_ind(a, b, equal_var=False)\n    return float(stat), float(pval)",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_identical_constant_groups(self):\n        self.assertEqual(task_func([3.0, 3.0], [3.0, 3.0]), (0.0, 1.0))\n\n    def test_welch_test(self):\n        stat, p = task_func([1, 2, 3], [10, 11, 12])\n        self.assertLess(stat, 0.0)\n        self.assertLess(p, 0.01)"
+  },
+  {
+    "task_id": "PdSkRandV7/22",
+    "libs": [
+      "numpy",
+      "scipy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Given a mapping `groups` from category name to lists of numeric readings, remove non-finite values, skip categories that have zero valid observations after cleaning, compute `(median, iqr)` via `np.median` and `scipy.stats.iqr`, and return `{category: (round(median, 2), round(iqr, 2))}` sorted by category key.\n\nYou should write self-contained Python code starting with:\n```python\nimport numpy as np\nfrom scipy.stats import iqr\n\ndef task_func(groups: dict[str, list[float]]) -> dict[str, tuple[float, float]]:\n```",
+    "code_prompt": "import numpy as np\nfrom scipy.stats import iqr\n\ndef task_func(groups: dict[str, list[float]]) -> dict[str, tuple[float, float]]:",
+    "canonical_solution": "    out: dict[str, tuple[float, float]] = {}\n    for k in sorted(groups):\n        arr = np.asarray(groups[k], dtype=float)\n        arr = arr[np.isfinite(arr)]\n        if arr.size == 0:\n            continue\n        out[k] = (round(float(np.median(arr)), 2), round(float(iqr(arr)), 2))\n    return out",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_median_and_iqr_with_single_element(self):\n        res = task_func({\"b\": [10, 20, 30], \"a\": [7, float(\"nan\")], \"empty\": [float(\"nan\")]})\n        self.assertEqual(res, {\"a\": (7.0, 0.0), \"b\": (20.0, 10.0)})\n\n    def test_all_empty(self):\n        self.assertEqual(task_func({\"x\": []}), {})"
+  },
+  {
+    "task_id": "PdSkRandV7/23",
+    "libs": [
+      "collections",
+      "re"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Extract lowercase alphanumeric tokens (`[a-z0-9]+`) from `texts`, count frequencies with `Counter`, and return the top `k` `(token, count)` pairs sorted by descending count then alphabetically by `token`.\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import Counter\nimport re\n\ndef task_func(texts: list[str], k: int = 3) -> list[tuple[str, int]]:\n```",
+    "code_prompt": "from collections import Counter\nimport re\n\ndef task_func(texts: list[str], k: int = 3) -> list[tuple[str, int]]:",
+    "canonical_solution": "    if k <= 0:\n        raise ValueError(\"k must be positive\")\n    counts: Counter = Counter()\n    for t in texts:\n        counts.update(re.findall(r\"[a-z0-9]+\", t.lower()))\n    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:k]",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_tie_breaking_order(self):\n        res = task_func([\"Beta alpha!\", \"alpha gamma beta\"], k=2)\n        self.assertEqual(res, [(\"alpha\", 2), (\"beta\", 2)])\n\n    def test_bad_k_raises(self):\n        with self.assertRaises(ValueError):\n            task_func([\"hi\"], 0)"
+  },
+  {
+    "task_id": "PdSkRandV7/24",
+    "libs": [
+      "collections",
+      "numpy"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Group `(bucket, value)` pairs using `defaultdict(list)`, skipping non-finite `value` entries, and return `{bucket: float_90th_percentile}` using `np.percentile(..., 90)` sorted alphabetically by bucket.\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import defaultdict\nimport numpy as np\n\ndef task_func(pairs: list[tuple[str, float]]) -> dict[str, float]:\n```",
+    "code_prompt": "from collections import defaultdict\nimport numpy as np\n\ndef task_func(pairs: list[tuple[str, float]]) -> dict[str, float]:",
+    "canonical_solution": "    grouped: defaultdict[str, list[float]] = defaultdict(list)\n    for k, v in pairs:\n        if v is None:\n            continue\n        fv = float(v)\n        if np.isfinite(fv):\n            grouped[k].append(fv)\n    return {k: round(float(np.percentile(grouped[k], 90)), 3) for k in sorted(grouped)}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_p90_and_skips_none(self):\n        out = task_func([(\"b\", 10), (\"b\", 20), (\"a\", None), (\"a\", 5)])\n        self.assertEqual(out, {\"a\": 5.0, \"b\": 19.0})\n\n    def test_empty(self):\n        self.assertEqual(task_func([]), {})"
+  },
+  {
+    "task_id": "PdSkRandV7/25",
+    "libs": [
+      "collections",
+      "numpy",
+      "random"
+    ],
+    "entry_point": "task_func",
+    "instruct_prompt": "Build weighted random draws using `random.seed(seed)`: validate `weights` dictionary has strictly non-negative weights summing > 0 (else raise `ValueError`), normalize frequencies across `n_draws` samples, and return `{label: empirical_prob}` rounded to 4 decimals sorted by label.\n\nYou should write self-contained Python code starting with:\n```python\nfrom collections import Counter\nimport numpy as np\nimport random\n\ndef task_func(weights: dict[str, float], n_draws: int = 100, seed: int = 0) -> dict[str, float]:\n```",
+    "code_prompt": "from collections import Counter\nimport numpy as np\nimport random\n\ndef task_func(weights: dict[str, float], n_draws: int = 100, seed: int = 0) -> dict[str, float]:",
+    "canonical_solution": "    if n_draws <= 0 or not weights:\n        raise ValueError(\"Need weights and n_draws > 0\")\n    labels = sorted(weights.keys())\n    w_arr = np.asarray([weights[k] for k in labels], dtype=float)\n    if np.any(w_arr < 0) or not np.isfinite(w_arr).all() or w_arr.sum() <= 0:\n        raise ValueError(\"Weights must be finite non-negative with positive sum\")\n    random.seed(seed)\n    draws = random.choices(labels, weights=w_arr.tolist(), k=n_draws)\n    counts = Counter(draws)\n    return {k: round(counts[k] / n_draws, 4) for k in labels}",
+    "test": "import unittest\n\nclass TestCases(unittest.TestCase):\n    def test_empirical_weights(self):\n        res = task_func({\"a\": 0.0, \"b\": 10.0}, n_draws=20, seed=1)\n        self.assertEqual(res, {\"a\": 0.0, \"b\": 1.0})\n\n    def test_zero_sum_raises(self):\n        with self.assertRaises(ValueError):\n            task_func({\"a\": 0.0, \"b\": 0.0}, 10)"
+  }
+]

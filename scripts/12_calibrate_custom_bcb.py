@@ -117,7 +117,7 @@ def precache_assets(model_dir: str) -> None:
     print("Pre-cache complete.", flush=True)
 
 
-def load_model(model_dir: str, use_4bit: bool):
+def load_model(model_dir: str, use_4bit: bool, lora_dir: str | None = None):
     if not torch.cuda.is_available():
         raise SystemExit(
             f"CUDA GPU not visible inside process (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}). "
@@ -145,6 +145,10 @@ def load_model(model_dir: str, use_4bit: bool):
         model = AutoModelForCausalLM.from_pretrained(
             model_dir, torch_dtype=compute_dtype, device_map={"": 0}, low_cpu_mem_usage=True
         )
+    if lora_dir:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, lora_dir)
     model.eval()
     return model, tokenizer
 
@@ -200,6 +204,7 @@ def main() -> None:
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     parser.add_argument("--tag", default="custom_bcb")
     parser.add_argument("--model-dir", default=DEFAULT_MODEL)
+    parser.add_argument("--lora-dir", default=None, help="Optional LoRA adapter directory for Stage-2 calibration")
     parser.add_argument("--use-4bit", action="store_true", help="Use 4-bit NF4 instead of fp16")
     parser.add_argument("--k", type=int, default=4, help="Rollouts per task for Goldilocks calibration")
     parser.add_argument("--gen-batch-size", type=int, default=2, help="Prompts to generate in parallel per GPU step")
@@ -225,11 +230,11 @@ def main() -> None:
     print(f"[Shard {args.shard}/{args.num_shards}] Running {len(my_tasks)}/{len(tasks)} tasks from {args.input}", flush=True)
 
     eval_sets, eval_grams = load_eval_fingerprints()
-    model, tokenizer = load_model(args.model_dir, use_4bit=args.use_4bit)
+    model, tokenizer = load_model(args.model_dir, use_4bit=args.use_4bit, lora_dir=args.lora_dir)
     gpu_name = torch.cuda.get_device_name(0)
     print(
         f"[Shard {args.shard}] CUDA GPU ready: {gpu_name} (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')}) "
-        f"| batch={args.gen_batch_size} | k={args.k}",
+        f"| batch={args.gen_batch_size} | k={args.k} | lora={args.lora_dir}",
         flush=True,
     )
 

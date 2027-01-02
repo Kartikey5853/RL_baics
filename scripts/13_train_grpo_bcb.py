@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -12,7 +13,7 @@ from typing import Any
 import torch
 from datasets import load_dataset
 from huggingface_hub import snapshot_download
-from peft import LoraConfig
+from peft import LoraConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainerCallback
 from trl import GRPOConfig, GRPOTrainer
 
@@ -59,6 +60,53 @@ def load_bcb_train_dataset(train_file: str):
     return ds.select_columns(wanted)
 
 
+def default_merged_init_dir(output_dir: str, run_name: str) -> str:
+    return f"{output_dir}_{run_name}_init_merged"
+
+
+def prepare_merged_init_model(base_model_dir: str, init_adapter_dir: str, merged_dir: str) -> str:
+    """Merge a prior-stage LoRA adapter into base weights for continual GRPO (policy + KL ref)."""
+    done_marker = os.path.join(merged_dir, ".merge_done")
+    if os.path.isfile(done_marker) and os.path.isfile(os.path.join(merged_dir, "config.json")):
+        return merged_dir
+
+    os.makedirs(merged_dir, exist_ok=True)
+    use_cuda = torch.cuda.is_available()
+    load_dtype = (
+        (torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16)
+        if use_cuda
+        else torch.float32
+    )
+    print(f"Merging init adapter {init_adapter_dir} into {base_model_dir} -> {merged_dir}...", flush=True)
+    base_kwargs: dict[str, Any] = {"torch_dtype": load_dtype, "low_cpu_mem_usage": True}
+    if use_cuda:
+        base_kwargs["device_map"] = {"": 0}
+    base_model = AutoModelForCausalLM.from_pretrained(base_model_dir, **base_kwargs)
+    peft_model = PeftModel.from_pretrained(base_model, init_adapter_dir)
+    merged_model = peft_model.merge_and_unload()
+    if not use_cuda:
+        merged_model = merged_model.to(torch.float16)
+    merged_model.save_pretrained(merged_dir, safe_serialization=True)
+
+    tok_src = (
+        init_adapter_dir
+        if os.path.isfile(os.path.join(init_adapter_dir, "tokenizer_config.json"))
+        else base_model_dir
+    )
+    tok = AutoTokenizer.from_pretrained(tok_src, padding_side="left", truncation_side="left")
+    tok.save_pretrained(merged_dir)
+
+    del merged_model, peft_model, base_model
+    gc.collect()
+    if use_cuda:
+        torch.cuda.empty_cache()
+
+    with open(done_marker, "w", encoding="utf-8") as fh:
+        fh.write(f"{init_adapter_dir}\n")
+    print(f"Merged continual-RL base saved to: {merged_dir}", flush=True)
+    return merged_dir
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Qwen 1.5B with Dr. GRPO on custom BCB unittest tasks.")
     parser.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
@@ -84,14 +132,28 @@ def main() -> None:
     parser.add_argument("--use-4bit", action="store_true", help="Load base in 4-bit NF4 instead of fp16/bf16")
     parser.add_argument("--save-steps", type=int, default=25)
     parser.add_argument("--resume-from-checkpoint", default=None)
+    parser.add_argument(
+        "--init-adapter",
+        default=None,
+        help="Optional prior-stage LoRA adapter to merge into base weights before Stage-2 LoRA GRPO",
+    )
+    parser.add_argument(
+        "--merged-init-dir",
+        default=None,
+        help="Directory for merged --init-adapter weights (defaults inside output dir)",
+    )
     parser.add_argument("--precache", action="store_true", help="Pre-download model/tokenizer before DDP launch")
     parser.add_argument("--smoke", action="store_true", help="Run 2 optimizer steps to verify VRAM & speed")
     args = parser.parse_args()
+
+    merged_dir = args.merged_init_dir or default_merged_init_dir(args.output_dir, args.run_name)
 
     if args.precache:
         if not os.path.isdir(args.model_dir):
             snapshot_download(repo_id=args.model_dir)
         AutoTokenizer.from_pretrained(args.model_dir)
+        if args.init_adapter:
+            prepare_merged_init_model(args.model_dir, args.init_adapter, merged_dir)
         print(f"Pre-cached {args.model_dir}", flush=True)
         return
 
@@ -101,14 +163,32 @@ def main() -> None:
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     is_main = int(os.environ.get("RANK", "0")) == 0
+
+    model_source = args.model_dir
+    if args.init_adapter:
+        done_marker = os.path.join(merged_dir, ".merge_done")
+        if is_main:
+            prepare_merged_init_model(args.model_dir, args.init_adapter, merged_dir)
+        else:
+            deadline = time.monotonic() + 300.0
+            while not os.path.isfile(done_marker):
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Timed out waiting for merged init model at {merged_dir}")
+                time.sleep(0.5)
+        model_source = merged_dir
+
     torch.cuda.set_device(local_rank)
 
     compute_dtype = torch.bfloat16 if torch.cuda.get_device_capability(local_rank)[0] >= 8 else torch.float16
     use_bf16 = compute_dtype == torch.bfloat16
     if is_main:
-        print(f"GPU: {torch.cuda.get_device_name(local_rank)} x{world_size} | dtype={compute_dtype} | 4-bit={args.use_4bit}", flush=True)
+        print(
+            f"GPU: {torch.cuda.get_device_name(local_rank)} x{world_size} | dtype={compute_dtype} "
+            f"| 4-bit={args.use_4bit} | model={model_source}",
+            flush=True,
+        )
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model_dir, padding_side="left", truncation_side="left")
+    tokenizer = AutoTokenizer.from_pretrained(model_source, padding_side="left", truncation_side="left")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -178,7 +258,7 @@ def main() -> None:
     )
 
     trainer = GRPOTrainer(
-        model=args.model_dir,
+        model=model_source,
         reward_funcs=reward_fn,
         args=grpo_config,
         train_dataset=train_ds,

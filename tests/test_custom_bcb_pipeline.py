@@ -340,6 +340,137 @@ class TestCustomBCBPipeline(unittest.TestCase):
         self.assertEqual([r["passed"] for r in ev_rows], [True, False, True])
         self.assertEqual([r["gen_tokens"] for r in ev_rows], [2, 2, 2])
 
+    def test_stage2_continual_rl_merge_and_v7_assets(self) -> None:
+        import ast
+        from unittest.mock import MagicMock, patch
+
+        # 1. Verify scripts/12_calibrate_custom_bcb.py forwards --lora-dir to load_model
+        raw_in = os.path.join(self.tmpdir, "raw_s2.json")
+        json.dump(
+            [{
+                "task_id": "S2/1",
+                "libs": ["math"],
+                "entry_point": "task_func",
+                "instruct_prompt": "Double x",
+                "code_prompt": "def task_func(x):",
+                "canonical_solution": "    return x * 2",
+                "test": (
+                    "import unittest\nclass TestCases(unittest.TestCase):\n"
+                    "    def test_a(self): self.assertEqual(task_func(2), 4)\n"
+                    "    def test_b(self): self.assertEqual(task_func(0), 0)\n"
+                ),
+            }],
+            open(raw_in, "w"),
+        )
+        fake_lm = MagicMock()
+        fake_tok = MagicMock()
+        fake_tok.return_value = MagicMock(to=lambda _: {"input_ids": __import__("torch").ones((1, 2), dtype=__import__("torch").long)})
+        fake_tok.decode.return_value = "def task_func(x): return x * 2"
+        fake_lm.generate.return_value = __import__("torch").ones((2, 4), dtype=__import__("torch").long)
+
+        with (
+            patch.object(calib, "load_eval_fingerprints", return_value=([], set())),
+            patch.object(calib, "load_model", return_value=(fake_lm, fake_tok)) as mock_load,
+            patch("torch.cuda.get_device_name", return_value="Mock T4"),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "12_calibrate_custom_bcb.py",
+                    "--input", raw_in,
+                    "--out-dir", self.tmpdir,
+                    "--tag", "s2",
+                    "--lora-dir", "/fake/stage1_adapter",
+                    "--k", "2",
+                    "--gen-batch-size", "1",
+                ],
+            ),
+        ):
+            calib.main()
+        mock_load.assert_called_once_with("Qwen/Qwen2.5-Coder-1.5B-Instruct", use_4bit=False, lora_dir="/fake/stage1_adapter")
+
+        # 2. Verify scripts/13_train_grpo_bcb.py --precache --init-adapter merges cleanly
+        train_path = os.path.join(ROOT_DIR, "scripts", "13_train_grpo_bcb.py")
+        spec = importlib.util.spec_from_file_location("train_grpo_bcb_s2", train_path)
+        tr_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tr_mod)
+
+        merged_dir = os.path.join(self.tmpdir, "merged_init")
+        fake_base = MagicMock()
+        fake_merged = MagicMock()
+        fake_merged.to.return_value = fake_merged
+
+        def _fake_save(out_dir, **kwargs):
+            os.makedirs(out_dir, exist_ok=True)
+            with open(os.path.join(out_dir, "config.json"), "w") as fh:
+                fh.write("{}")
+
+        fake_merged.save_pretrained.side_effect = _fake_save
+        fake_peft_wrap = MagicMock()
+        fake_peft_wrap.merge_and_unload.return_value = fake_merged
+        fake_tok_obj = MagicMock()
+
+        with (
+            patch("torch.cuda.is_available", return_value=False),
+            patch.object(tr_mod, "snapshot_download", return_value=None),
+            patch.object(tr_mod.AutoModelForCausalLM, "from_pretrained", return_value=fake_base) as m_base,
+            patch.object(tr_mod.PeftModel, "from_pretrained", return_value=fake_peft_wrap) as m_peft,
+            patch.object(tr_mod.AutoTokenizer, "from_pretrained", return_value=fake_tok_obj),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "13_train_grpo_bcb.py",
+                    "--precache",
+                    "--model-dir", self.tmpdir,
+                    "--init-adapter", "/fake/stage1",
+                    "--merged-init-dir", merged_dir,
+                ],
+            ),
+        ):
+            tr_mod.main()
+
+        m_base.assert_called_once()
+        m_peft.assert_called_once_with(fake_base, "/fake/stage1")
+        fake_peft_wrap.merge_and_unload.assert_called_once()
+        self.assertTrue(os.path.isfile(os.path.join(merged_dir, ".merge_done")))
+
+        # Second call hits .merge_done cache without re-merging
+        m_peft.reset_mock()
+        with patch.object(tr_mod.PeftModel, "from_pretrained") as m_peft2:
+            out = tr_mod.prepare_merged_init_model(self.tmpdir, "/fake/stage1", merged_dir)
+            self.assertEqual(out, merged_dir)
+            m_peft2.assert_not_called()
+
+        # 3. Validate data/custom_bcb_raw_v7.json schema, AST, and sample execution
+        v7_path = os.path.join(ROOT_DIR, "data", "custom_bcb_raw_v7.json")
+        v7 = json.load(open(v7_path, encoding="utf-8"))
+        self.assertEqual(len(v7), 90)
+        self.assertEqual(len({t["task_id"] for t in v7}), 90)
+        by_tid = {t["task_id"]: t for t in v7}
+        for t in v7:
+            ast.parse(f"{t['code_prompt']}\n{t['canonical_solution']}\n")
+            ast.parse(t["test"])
+        for tid in ("OsFileV7/1", "OsFileV7/24", "ImportTrapV7/4", "MockApiBinV7/11", "PdSkRandV7/13"):
+            t = by_tid[tid]
+            res = verify_task_quality(t["code_prompt"], t["canonical_solution"], t["test"], t["entry_point"], timeout_s=5.0, min_tests=2)
+            self.assertTrue(res.ok, f"{tid}: {res}")
+
+        # 4. Validate notebooks/kaggle_1.5b_stage2_polish.ipynb structure & Python syntax
+        nb_path = os.path.join(ROOT_DIR, "notebooks", "kaggle_1.5b_stage2_polish.ipynb")
+        nb = json.load(open(nb_path, encoding="utf-8"))
+        self.assertEqual(len(nb["cells"]), 5)
+        for idx, cell in enumerate(nb["cells"]):
+            if cell["cell_type"] != "code":
+                continue
+            lines = cell["source"]
+            if lines and lines[0].lstrip().startswith("%%bash"):
+                bash_txt = "".join(lines)
+                self.assertIn("--init-adapter", bash_txt)
+                self.assertIn("--merged-init-dir", bash_txt)
+                continue
+            ast.parse("".join(lines), filename=f"stage2_cell_{idx}")
+
 
 if __name__ == "__main__":
     unittest.main()
